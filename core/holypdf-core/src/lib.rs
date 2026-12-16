@@ -239,11 +239,8 @@ impl Document {
         };
         let width = (width_points * dpi as f32 / 72.0).round().max(1.0) as u32;
         let page = self.render_page(index, width)?;
-        let rgb: Vec<u8> = page
-            .pixels
-            .chunks_exact(4)
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
-            .collect();
+        let (pixels, _) = page.pixels.as_chunks::<4>();
+        let rgb: Vec<u8> = pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
         let mut encoded = Vec::new();
         let result = match format {
             ExportFormat::Jpeg => {

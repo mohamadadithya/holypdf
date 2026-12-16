@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Rust
+/core/target/
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+*.keystore
+*.jks
+
+# Native libraries built by cargo-ndk or downloaded from pdfium-binaries
+/android/app/src/main/jniLibs/

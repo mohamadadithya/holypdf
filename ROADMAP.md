@@ -25,9 +25,9 @@ Each phase starts after the previous one meets its done criteria.
 ## Phase 1: Foundation
 
 **Deliverables**
-- [ ] Cargo workspace for the Rust core, with unit tests
-- [ ] Rust-to-Kotlin bindings callable from the app
-- [ ] App skeleton: navigation, file picker (Storage Access Framework), home screen listing the tools
+- [x] Cargo workspace for the Rust core, with unit tests
+- [x] Rust-to-Kotlin bindings callable from the app
+- [x] App skeleton: navigation, file picker (Storage Access Framework), home screen listing the tools
 - [ ] CI pipeline that builds, tests, and produces an APK/AAB
 
 **Done when**

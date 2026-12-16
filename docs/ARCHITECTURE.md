@@ -76,7 +76,7 @@ pub enum PdfError {
     PasswordRequired,
     WrongPassword,
     Cancelled,
-    Io { message: String },
+    Io { reason: String },
 }
 
 #[uniffi::export(with_foreign)]
@@ -124,7 +124,7 @@ pub fn compress(input_fd: i32, output_fd: i32, level: CompressLevel, progress: A
 | Application ID | `io.github.mohamadadithya.holypdf` |
 | Permissions | None |
 
-The Gradle build calls `cargo ndk` for each ABI before `mergeJniLibs`, then runs `uniffi-bindgen` to generate Kotlin bindings into the build directory.
+Before `preBuild`, Gradle runs `cargo ndk` for each ABI into `src/main/jniLibs/`. It also runs `uniffi-bindgen` to generate Kotlin bindings into `build/generated/uniffi/`. The bindings are read from a host build of the core, because the release Android libraries are stripped and lose the UniFFI metadata. `abiFilters` limits the APK to the three ABIs above, since JNA alone ships more.
 
 ## Testing
 

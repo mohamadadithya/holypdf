@@ -1,0 +1,21 @@
+[package]
+name = "holypdf-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+lopdf = "0.48"
+thiserror = "2"
+uniffi = "0.33"

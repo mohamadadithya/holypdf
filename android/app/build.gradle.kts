@@ -1,0 +1,85 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+val minSdkVersion = 26
+val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+val coreDir = rootProject.layout.projectDirectory.dir("../core")
+val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs")
+val bindingsDir = layout.buildDirectory.dir("generated/uniffi")
+// Android Studio launched from the Dock does not inherit the shell PATH.
+val cargo = File(System.getProperty("user.home"), ".cargo/bin/cargo").takeIf { it.exists() }?.path ?: "cargo"
+
+android {
+    namespace = "io.github.mohamadadithya.holypdf"
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
+    ndkVersion = "28.2.13676358"
+
+    defaultConfig {
+        applicationId = "io.github.mohamadadithya.holypdf"
+        minSdk = minSdkVersion
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+        // Only ship ABIs the Rust core is built for; JNA alone brings more.
+        ndk { abiFilters += abis }
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    sourceSets["main"].kotlin.directories.add(bindingsDir.get().asFile.path)
+}
+
+val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
+    description = "Builds the Rust core for every Android ABI into src/main/jniLibs."
+    workingDir(coreDir)
+    val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+    doFirst { environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath) }
+    commandLine(
+        cargo, "ndk",
+        *abis.flatMap { listOf("-t", it) }.toTypedArray(),
+        "-P", minSdkVersion.toString(),
+        "-o", jniLibsDir.asFile.absolutePath,
+        "build", "--release",
+    )
+}
+
+val cargoHostBuild = tasks.register<Exec>("cargoHostBuild") {
+    description = "Builds the Rust core for this machine, which uniffiBindgen reads the API from."
+    workingDir(coreDir)
+    commandLine(cargo, "build", "-p", "holypdf-core")
+}
+
+val uniffiBindgen = tasks.register<Exec>("uniffiBindgen") {
+    description = "Generates Kotlin bindings from a host build of the Rust core."
+    dependsOn(cargoHostBuild)
+    // Release Android libraries are stripped, which removes the UniFFI metadata, so read it from a host build.
+    // shortcut: host library path assumes macOS or Linux, add the Windows .dll name if someone builds there.
+    val hostLibrary = if (System.getProperty("os.name").startsWith("Mac")) "libholypdf_core.dylib" else "libholypdf_core.so"
+    workingDir(coreDir)
+    commandLine(
+        cargo, "run", "-p", "holypdf-core", "--features", "cli", "--bin", "uniffi-bindgen", "--",
+        "generate", "--library", "target/debug/$hostLibrary",
+        "--language", "kotlin", "--no-format",
+        "--out-dir", bindingsDir.get().asFile.absolutePath,
+    )
+}
+
+tasks.named("preBuild") {
+    dependsOn(cargoNdkBuild, uniffiBindgen)
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.navigation.compose)
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
+    implementation(libs.jna) { artifact { type = "aar" } }
+}

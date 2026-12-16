@@ -19,3 +19,4 @@ local.properties
 
 # PDFium host library for cargo test, from scripts/fetch-pdfium.sh
 /core/pdfium/
+/android/keystore.properties

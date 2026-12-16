@@ -4,6 +4,7 @@
     <application
         android:name=".HolyPdfApp"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="HolyPDF"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

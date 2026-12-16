@@ -11,14 +11,19 @@ BASE_URL="https://github.com/bblanchon/pdfium-binaries/releases/download/chromiu
 
 # Stamps live outside jniLibs, where any extra file would be packaged into the APK.
 STAMPS="$ROOT/core/pdfium/stamps"
+LICENSES="$ROOT/core/pdfium/licenses"
 
 fetch() { # <archive name> <file inside archive> <destination file>
     stamp="$STAMPS/$1.$VERSION"
-    [ -f "$stamp" ] && [ -f "$3" ] && return 0
+    [ -f "$stamp" ] && [ -f "$3" ] && [ -f "$LICENSES/LICENSE" ] && return 0
     mkdir -p "$(dirname "$3")"
     work=$(mktemp -d)
     curl -fsSL "$BASE_URL/$1.tgz" | tar -xz -C "$work"
     mv "$work/$2" "$3"
+    # The licenses of PDFium and the libraries built into it; the app shows them.
+    rm -rf "$LICENSES"
+    mkdir -p "$LICENSES"
+    mv "$work/LICENSE" "$work/licenses" "$LICENSES/"
     rm -rf "$work"
     mkdir -p "$STAMPS"
     rm -f "$STAMPS/$1".*

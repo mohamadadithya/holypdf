@@ -1,3 +1,6 @@
+import java.util.Properties
+
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -8,6 +11,7 @@ val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 val coreDir = rootProject.layout.projectDirectory.dir("../core")
 val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs")
 val bindingsDir = layout.buildDirectory.dir("generated/uniffi")
+val noticesDir = layout.buildDirectory.dir("generated/notices")
 // Android Studio launched from the Dock does not inherit the shell PATH.
 val cargo = File(System.getProperty("user.home"), ".cargo/bin/cargo").takeIf { it.exists() }?.path ?: "cargo"
 
@@ -28,6 +32,30 @@ android {
         ndk { abiFilters += abis }
     }
 
+    // keystore.properties (never committed) holds the upload key: storeFile, storePassword, keyAlias, keyPassword.
+    val keystoreFile = rootProject.file("keystore.properties")
+    signingConfigs {
+        if (keystoreFile.exists()) {
+            create("upload") {
+                val keystore = Properties().apply { keystoreFile.inputStream().use { load(it) } }
+                storeFile = rootProject.file(keystore.getProperty("storeFile"))
+                storePassword = keystore.getProperty("storePassword")
+                keyAlias = keystore.getProperty("keyAlias")
+                keyPassword = keystore.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Without an upload key the release build is signed with the debug key, so it can be installed for testing. Google Play refuses it.
+            signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
+        }
+    }
+
     buildFeatures {
         compose = true
     }
@@ -38,6 +66,7 @@ android {
     }
 
     sourceSets["main"].kotlin.directories.add(bindingsDir.get().asFile.path)
+    sourceSets["main"].assets.directories.add(noticesDir.get().asFile.path)
 }
 
 val fetchPdfium = tasks.register<Exec>("fetchPdfium") {
@@ -80,8 +109,18 @@ val uniffiBindgen = tasks.register<Exec>("uniffiBindgen") {
     )
 }
 
+val thirdPartyNotices = tasks.register<Exec>("thirdPartyNotices") {
+    description = "Collects the licenses of PDFium, the Rust crates and the Android libraries for the About screen."
+    dependsOn(fetchPdfium, cargoNdkBuild)
+    commandLine(
+        "python3",
+        rootProject.layout.projectDirectory.file("../scripts/third-party-notices.py").asFile.absolutePath,
+        noticesDir.get().file("third_party_licenses.json").asFile.absolutePath,
+    )
+}
+
 tasks.named("preBuild") {
-    dependsOn(fetchPdfium, cargoNdkBuild, uniffiBindgen)
+    dependsOn(fetchPdfium, cargoNdkBuild, uniffiBindgen, thirdPartyNotices)
 }
 
 dependencies {

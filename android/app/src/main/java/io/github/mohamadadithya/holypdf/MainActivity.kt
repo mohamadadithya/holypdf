@@ -33,8 +33,10 @@ class MainActivity : ComponentActivity() {
                         HomeScreen(
                             onOpenFile = ::openViewer,
                             onToolClick = { tool -> navController.navigate("tool/${tool.name}") },
+                            onAbout = { navController.navigate("about") },
                         )
                     }
+                    composable("about") { AboutScreen(onBack = { navController.popBackStack() }) }
                     composable("viewer/{uri}") { entry ->
                         val uri = Uri.parse(entry.arguments?.getString("uri").orEmpty())
                         val application = LocalContext.current.applicationContext as Application

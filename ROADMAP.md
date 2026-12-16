@@ -83,10 +83,12 @@ Each phase starts after the previous one meets its done criteria.
 
 **Deliverables**
 - [ ] Fixes for bugs found in QA across all phases
-- [ ] App icon, splash screen, Play Store listing assets
-- [ ] Privacy policy
+- [x] App icon and splash screen (the system splash shows the adaptive icon)
+- [ ] Play Store listing assets
+- [x] Privacy policy ([docs/PRIVACY.md](docs/PRIVACY.md))
 - [ ] Google Play release, starting on the internal testing track
-- [ ] Technical documentation
+- [x] Technical documentation (README, SPEC, ARCHITECTURE)
+- [x] About screen with the licenses of every shipped library
 
 **Done when**
 - No critical or high-severity bugs remain open.

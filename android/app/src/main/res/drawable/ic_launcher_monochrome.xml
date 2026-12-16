@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M41,31 A13,4 0 1,0 67,31 A13,4 0 1,0 41,31 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3" />
+    <!-- The text lines are holes in the page, so the shape reads in one colour. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M36,38 L62,38 L72,48 L72,80 L36,80 Z M42,55 h24 v3 h-24 Z M42,62 h24 v3 h-24 Z M42,69 h16 v3 h-16 Z" />
+</vector>

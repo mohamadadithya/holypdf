@@ -20,6 +20,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -29,7 +30,7 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onOpenFile: (Uri) -> Unit, onToolClick: (Tool) -> Unit) {
+fun HomeScreen(onOpenFile: (Uri) -> Unit, onToolClick: (Tool) -> Unit, onAbout: () -> Unit) {
     val context = LocalContext.current
     // Read on every visit to home, so a file opened in the viewer shows up when coming back.
     val recentFiles = remember { RecentFiles(context).list() }
@@ -37,7 +38,11 @@ fun HomeScreen(onOpenFile: (Uri) -> Unit, onToolClick: (Tool) -> Unit) {
         uri?.let(onOpenFile)
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("HolyPDF") }) }) { padding ->
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text("HolyPDF") }, actions = { TextButton(onClick = onAbout) { Text("About") } })
+        },
+    ) { padding ->
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 104.dp),
             contentPadding = PaddingValues(16.dp),

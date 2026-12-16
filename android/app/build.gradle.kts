@@ -32,7 +32,17 @@ android {
         compose = true
     }
 
+    packaging {
+        // cargo-ndk also copies the cdylib that pdfium-render builds; the core links it statically.
+        jniLibs.excludes += "**/libpdfium_render-*.so"
+    }
+
     sourceSets["main"].kotlin.directories.add(bindingsDir.get().asFile.path)
+}
+
+val fetchPdfium = tasks.register<Exec>("fetchPdfium") {
+    description = "Downloads libpdfium.so for every Android ABI into src/main/jniLibs."
+    commandLine(rootProject.layout.projectDirectory.file("../scripts/fetch-pdfium.sh").asFile.absolutePath, "android")
 }
 
 val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
@@ -71,13 +81,14 @@ val uniffiBindgen = tasks.register<Exec>("uniffiBindgen") {
 }
 
 tasks.named("preBuild") {
-    dependsOn(cargoNdkBuild, uniffiBindgen)
+    dependsOn(fetchPdfium, cargoNdkBuild, uniffiBindgen)
 }
 
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)

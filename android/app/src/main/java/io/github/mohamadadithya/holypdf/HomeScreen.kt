@@ -1,9 +1,10 @@
 package io.github.mohamadadithya.holypdf
 
-import android.content.Context
 import android.net.Uri
+import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,34 +16,25 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import io.github.mohamadadithya.holypdf.core.PdfException
-import io.github.mohamadadithya.holypdf.core.pageCount
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onToolClick: (Tool) -> Unit) {
+fun HomeScreen(onOpenFile: (Uri) -> Unit, onToolClick: (Tool) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var status by remember { mutableStateOf<String?>(null) }
+    // Read on every visit to home, so a file opened in the viewer shows up when coming back.
+    val recentFiles = remember { RecentFiles(context).list() }
     val openPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch { status = withContext(Dispatchers.IO) { describePdf(context, uri) } }
+        uri?.let(onOpenFile)
     }
 
     Scaffold(topBar = { TopAppBar(title = { Text("HolyPDF") }) }) { padding ->
@@ -58,9 +50,6 @@ fun HomeScreen(onToolClick: (Tool) -> Unit) {
                     Text("Open PDF")
                 }
             }
-            status?.let { message ->
-                item(span = { GridItemSpan(maxLineSpan) }) { Text(message) }
-            }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("Tools", style = MaterialTheme.typography.titleMedium)
             }
@@ -69,16 +58,18 @@ fun HomeScreen(onToolClick: (Tool) -> Unit) {
                     Text(tool.title, modifier = Modifier.padding(16.dp))
                 }
             }
+            if (recentFiles.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text("Recent", style = MaterialTheme.typography.titleMedium)
+                }
+                items(recentFiles, span = { GridItemSpan(maxLineSpan) }) { file ->
+                    ListItem(
+                        headlineContent = { Text(file.name, maxLines = 1) },
+                        supportingContent = { Text(DateUtils.getRelativeTimeSpanString(file.openedAt).toString()) },
+                        modifier = Modifier.clickable { onOpenFile(file.uri) },
+                    )
+                }
+            }
         }
-    }
-}
-
-/** Reads the page count through the Rust core, which takes ownership of the file descriptor. */
-private fun describePdf(context: Context, uri: Uri): String {
-    val descriptor = context.contentResolver.openFileDescriptor(uri, "r") ?: return "Could not open the file."
-    return try {
-        "This PDF has ${pageCount(descriptor.detachFd())} pages."
-    } catch (error: PdfException) {
-        "Could not read the PDF: ${error.message}"
     }
 }

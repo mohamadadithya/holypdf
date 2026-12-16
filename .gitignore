@@ -16,3 +16,6 @@ local.properties
 
 # Native libraries built by cargo-ndk or downloaded from pdfium-binaries
 /android/app/src/main/jniLibs/
+
+# PDFium host library for cargo test, from scripts/fetch-pdfium.sh
+/core/pdfium/

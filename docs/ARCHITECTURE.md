@@ -52,8 +52,8 @@ Versions are the latest on crates.io as of 2026-12-16.
 | Library | Version | License | Notes |
 |---|---|---|---|
 | [`pdfium-render`](https://crates.io/crates/pdfium-render) | 0.9.7 | MIT OR Apache-2.0 | Binds to `libpdfium.so` at runtime |
-| PDFium binaries ([bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)) | pinned in Phase 1 | PDFium: BSD-3-Clause and Apache-2.0 | Prebuilt `libpdfium.so` for each Android ABI |
-| [`lopdf`](https://crates.io/crates/lopdf) | 0.48.0 | MIT | MSRV 1.88 |
+| PDFium binaries ([bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)) | `chromium/8179`, fetched by [`scripts/fetch-pdfium.sh`](../scripts/fetch-pdfium.sh) | PDFium: BSD-3-Clause and Apache-2.0 | Prebuilt `libpdfium.so` for each Android ABI |
+| [`lopdf`](https://crates.io/crates/lopdf) | 0.48.0 | MIT | Test fixtures for now; the tools use it from Phase 3 |
 | [`image`](https://crates.io/crates/image) | 0.25.10 | MIT OR Apache-2.0 | |
 | [`uniffi`](https://crates.io/crates/uniffi) | 0.33.0 | MPL-2.0 | File-level copyleft. Using it unmodified as a dependency puts no obligation on HolyPDF's own code. |
 | [`cargo-ndk`](https://crates.io/crates/cargo-ndk) | 4.1.2 | Apache-2.0 OR MIT | Build tool only, not shipped |
@@ -67,50 +67,32 @@ HolyPDF is open source under the MIT license. Every dependency above is compatib
 
 ## Core API
 
-The API is synchronous. Kotlin calls it from `Dispatchers.IO`.
+The API is synchronous. Kotlin calls it from one background thread per document (`Dispatchers.IO.limitedParallelism(1)`). [`core/holypdf-core/src/lib.rs`](../core/holypdf-core/src/lib.rs) holds the full signatures.
+
+| Call | Phase | What it does |
+|---|---|---|
+| `init(library_path)` | 2 | Loads PDFium once; later calls do nothing |
+| `Document::open(fd, password)` | 2 | Opens a PDF; fails with `PasswordRequired` or `WrongPassword` when locked |
+| `page_count()`, `page_sizes()` | 2 | Page count and every page's size in points, without loading pages |
+| `render_page(index, width)` | 2 | RGBA pixels at `width`; the height follows the page's aspect ratio |
+| `search(query)` | 2 | Case-insensitive matches, each with its page and boxes in points |
+| `compress(input_fd, output_fd, level, progress)` | 3 | Planned |
+
+Phase 3 and 4 tools take input fds, an output fd, options, and a `Progress` callback that Kotlin implements:
 
 ```rust
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum PdfError {
-    InvalidPdf,
-    PasswordRequired,
-    WrongPassword,
-    Cancelled,
-    Io { reason: String },
-}
-
 #[uniffi::export(with_foreign)]
 pub trait Progress: Send + Sync {
     fn on_progress(&self, done: u32, total: u32);
     fn is_cancelled(&self) -> bool;
 }
-
-#[uniffi::export]
-pub fn init(native_library_dir: String) -> Result<(), PdfError>;
-
-#[derive(uniffi::Object)]
-pub struct Document { /* PDFium handle */ }
-
-#[uniffi::export]
-impl Document {
-    #[uniffi::constructor]
-    pub fn open(fd: i32, password: Option<String>) -> Result<Arc<Self>, PdfError>;
-    pub fn page_count(&self) -> u32;
-    pub fn page_size(&self, index: u32) -> Size;
-    pub fn render_page(&self, index: u32, width: u32, height: u32) -> Result<Vec<u8>, PdfError>;
-    pub fn search(&self, query: String) -> Vec<SearchHit>;
-}
-
-#[uniffi::export]
-pub fn compress(input_fd: i32, output_fd: i32, level: CompressLevel, progress: Arc<dyn Progress>) -> Result<FileSizes, PdfError>;
-// Phase 4 tools follow the same shape: input fds, output fd, options, progress.
 ```
 
 **Decisions**
-- **Files go in as file descriptors.** Kotlin opens a SAF URI with `ContentResolver.openFileDescriptor` and passes `detachFd()`. Rust owns the descriptor from then on and closes it. This avoids copying large files into the app cache.
-- **PDFium is loaded by path.** Kotlin passes `applicationInfo.nativeLibraryDir` to `init`, which binds the bundled `libpdfium.so`. Apps cannot use the platform's private copy.
-- **PDFium calls are serialized.** PDFium is not thread-safe, and `pdfium-render` guards it with a lock.
-- **Pages render to RGBA bytes,** which Kotlin copies into a `Bitmap`. This costs one copy per page across the FFI boundary. Phase 2 measures it before trying anything faster, such as rendering straight into the `Bitmap` through JNI.
+- **Files go in as file descriptors.** Kotlin opens a SAF URI with `ContentResolver.openFileDescriptor` and passes `detachFd()`. Rust owns the descriptor from then on and closes it. PDFium reads from it on demand, so large files are never copied or loaded whole.
+- **PDFium is loaded by name.** `HolyPdfApp` calls `System.loadLibrary("pdfium")`, then `init("libpdfium.so")`. The first call loads the bundled copy into the app's linker namespace, where the core's `dlopen` then finds it. Apps cannot use the platform's private copy.
+- **PDFium calls are serialized.** PDFium is not thread-safe. `pdfium-render` guards each call with a lock, and `Document` holds a lock per document so one page's calls stay together.
+- **Pages render to RGBA bytes,** which Kotlin copies into a `Bitmap`. This costs one copy per page across the FFI boundary. Nobody reported stutter on the test phone, so rendering straight into the `Bitmap` through JNI stays unbuilt.
 - **Cancellation is cooperative.** Long operations call `is_cancelled()` between pages and return `PdfError::Cancelled`, and they delete partial output.
 
 ## Android
@@ -124,11 +106,11 @@ pub fn compress(input_fd: i32, output_fd: i32, level: CompressLevel, progress: A
 | Application ID | `io.github.mohamadadithya.holypdf` |
 | Permissions | None |
 
-Before `preBuild`, Gradle runs `cargo ndk` for each ABI into `src/main/jniLibs/`. It also runs `uniffi-bindgen` to generate Kotlin bindings into `build/generated/uniffi/`. The bindings are read from a host build of the core, because the release Android libraries are stripped and lose the UniFFI metadata. `abiFilters` limits the APK to the three ABIs above, since JNA alone ships more.
+Before `preBuild`, Gradle runs `scripts/fetch-pdfium.sh android`, which downloads `libpdfium.so` for each ABI into `src/main/jniLibs/`. Gradle then runs `cargo ndk` for each ABI into `src/main/jniLibs/`. It also runs `uniffi-bindgen` to generate Kotlin bindings into `build/generated/uniffi/`. The bindings are read from a host build of the core, because the release Android libraries are stripped and lose the UniFFI metadata. `abiFilters` limits the APK to the three ABIs above, since JNA alone ships more.
 
 ## Testing
 
-- **Rust:** unit and integration tests in `holypdf-core` against fixture PDFs: normal, encrypted, large, and malformed. Run with `cargo test` on the host. PDFium tests need a host `libpdfium` from the same binary release.
+- **Rust:** tests in `holypdf-core` build their PDFs with `lopdf`: plain, with text, encrypted, and malformed. Run `scripts/fetch-pdfium.sh host` once, then `cargo test`.
 - **Android:** instrumented tests on an emulator for the fd handoff and one call per tool. UI is tested manually against the done criteria in the roadmap.
 
 ## Decisions

@@ -40,9 +40,9 @@ Each phase starts after the previous one meets its done criteria.
 ## Phase 2: PDF Viewer
 
 **Deliverables**
-- [ ] Page rendering through the Rust core
-- [ ] Scroll, zoom, jump to page, text search
-- [ ] Recent files list
+- [x] Page rendering through the Rust core
+- [x] Scroll, zoom, jump to page, text search
+- [x] Recent files list
 
 **Done when**
 - A PDF of [__] pages or [__] MB opens without crashing on the test devices.

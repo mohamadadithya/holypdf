@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
+        android:name=".HolyPdfApp"
         android:label="HolyPDF"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

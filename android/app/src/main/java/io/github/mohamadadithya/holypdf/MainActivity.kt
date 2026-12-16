@@ -1,5 +1,7 @@
 package io.github.mohamadadithya.holypdf
 
+import android.app.Application
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,6 +15,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -26,7 +29,15 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 NavHost(navController, startDestination = "home") {
                     composable("home") {
-                        HomeScreen(onToolClick = { tool -> navController.navigate("tool/${tool.name}") })
+                        HomeScreen(
+                            onOpenFile = { uri -> navController.navigate("viewer/${Uri.encode(uri.toString())}") },
+                            onToolClick = { tool -> navController.navigate("tool/${tool.name}") },
+                        )
+                    }
+                    composable("viewer/{uri}") { entry ->
+                        val uri = Uri.parse(entry.arguments?.getString("uri").orEmpty())
+                        val application = LocalContext.current.applicationContext as Application
+                        ViewerScreen(viewModel { ViewerViewModel(application, uri) }, onBack = { navController.popBackStack() })
                     }
                     composable("tool/{name}") { entry ->
                         val tool = Tool.valueOf(entry.arguments?.getString("name").orEmpty())

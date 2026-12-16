@@ -16,6 +16,10 @@ required-features = ["cli"]
 cli = ["uniffi/cli"]
 
 [dependencies]
-lopdf = "0.48"
+# pdfium_8179 must match VERSION in scripts/fetch-pdfium.sh.
+pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 thiserror = "2"
 uniffi = "0.33"
+
+[dev-dependencies]
+lopdf = "0.48"

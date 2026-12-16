@@ -54,8 +54,8 @@ Each phase starts after the previous one meets its done criteria.
 ## Phase 3: PDF Compressor
 
 **Deliverables**
-- [ ] At least three compression levels (low, medium, high), using methods such as image recompression and removing unused objects
-- [ ] Before-and-after file size preview
+- [x] At least three compression levels (low, medium, high), using methods such as image recompression and removing unused objects
+- [x] Before-and-after file size preview
 
 **Done when**
 - Compressed files are valid and open in other PDF viewers.

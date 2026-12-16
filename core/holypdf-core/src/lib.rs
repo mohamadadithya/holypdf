@@ -8,6 +8,9 @@ use pdfium_render::prelude::*;
 
 uniffi::setup_scaffolding!();
 
+mod compress;
+pub use compress::{CompressLevel, CompressResult, compress};
+
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 static PDFIUM_INIT: Mutex<()> = Mutex::new(());
 
@@ -27,6 +30,34 @@ pub enum PdfError {
     Io { reason: String },
     #[error("PDFium error: {reason}")]
     Pdfium { reason: String },
+    #[error("the operation was cancelled")]
+    Cancelled,
+}
+
+impl From<std::io::Error> for PdfError {
+    fn from(error: std::io::Error) -> Self {
+        PdfError::Io {
+            reason: error.to_string(),
+        }
+    }
+}
+
+/// Reports progress of a long operation and asks whether to stop. Kotlin implements it.
+#[uniffi::export(with_foreign)]
+pub trait Progress: Send + Sync {
+    fn on_progress(&self, done: u32, total: u32);
+    fn is_cancelled(&self) -> bool;
+}
+
+/// Takes ownership of an open file descriptor handed over from Kotlin.
+fn file_from_fd(fd: i32) -> Result<File, PdfError> {
+    if fd < 0 {
+        return Err(PdfError::Io {
+            reason: format!("invalid file descriptor {fd}"),
+        });
+    }
+    // SAFETY: the caller hands over an open descriptor it no longer uses.
+    Ok(unsafe { File::from_raw_fd(fd as RawFd) })
 }
 
 impl From<PdfiumError> for PdfError {
@@ -99,13 +130,7 @@ impl Document {
     /// `ParcelFileDescriptor.detachFd()`, and the document closes it when it is dropped.
     #[uniffi::constructor]
     pub fn open(fd: i32, password: Option<String>) -> Result<Self, PdfError> {
-        if fd < 0 {
-            return Err(PdfError::Io {
-                reason: format!("invalid file descriptor {fd}"),
-            });
-        }
-        // SAFETY: the caller hands over an open descriptor it no longer uses.
-        let file = unsafe { File::from_raw_fd(fd as RawFd) };
+        let file = file_from_fd(fd)?;
         let pdfium = PDFIUM.get().ok_or(PdfError::NotInitialized)?;
         let document = pdfium
             .load_pdf_from_reader(file, password.as_deref())

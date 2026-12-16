@@ -4,6 +4,7 @@ use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use lopdf::{Object, Stream, StringFormat, dictionary};
 use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const PASSWORD: &str = "secret";
 
@@ -87,6 +88,14 @@ impl TempFile {
 
     fn fd(&self) -> i32 {
         File::open(&self.0).unwrap().into_raw_fd()
+    }
+
+    fn write_fd(&self) -> i32 {
+        File::create(&self.0).unwrap().into_raw_fd()
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        std::fs::read(&self.0).unwrap()
     }
 }
 
@@ -187,4 +196,205 @@ fn rejects_non_pdf() {
 #[test]
 fn rejects_negative_fd() {
     assert!(matches!(Document::open(-1, None), Err(PdfError::Io { .. })));
+}
+
+/// A one-page PDF with the text "Holiday photo" over a 2400 by 1800 JPEG at quality 95.
+fn pdf_with_photo() -> (Vec<u8>, Vec<u8>) {
+    let (width, height) = (2400u32, 1800u32);
+    // A smooth gradient with fine noise compresses like a real photo, not like a flat test pattern.
+    let photo = image::RgbImage::from_fn(width, height, |x, y| {
+        let noise = ((x.wrapping_mul(7919) ^ y.wrapping_mul(104729)) % 23) as u8;
+        image::Rgb([
+            (x * 255 / width) as u8 ^ noise,
+            (y * 255 / height) as u8,
+            noise.wrapping_mul(9),
+        ])
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+        .encode_image(&photo)
+        .unwrap();
+
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(
+        dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+    );
+    let image_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => width as i64, "Height" => height as i64,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8, "Filter" => "DCTDecode",
+        },
+        jpeg.clone(),
+    ));
+    let content = Content {
+        operations: vec![
+            Operation::new("q", vec![]),
+            Operation::new(
+                "cm",
+                vec![
+                    595.into(),
+                    0.into(),
+                    0.into(),
+                    446.into(),
+                    0.into(),
+                    300.into(),
+                ],
+            ),
+            Operation::new("Do", vec!["Im1".into()]),
+            Operation::new("Q", vec![]),
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 24.into()]),
+            Operation::new("Td", vec![72.into(), 200.into()]),
+            Operation::new(
+                "Tj",
+                vec![Object::String(
+                    b"Holiday photo".to_vec(),
+                    StringFormat::Literal,
+                )],
+            ),
+            Operation::new("ET", vec![]),
+        ],
+    };
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        "Contents" => content_id,
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id }, "XObject" => dictionary! { "Im1" => image_id } },
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        ),
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    (bytes, jpeg)
+}
+
+/// Records progress calls and cancels once `cancel_at` calls have been seen.
+struct Recorder {
+    calls: Mutex<Vec<(u32, u32)>>,
+    cancel_at: Option<usize>,
+}
+
+impl Recorder {
+    fn new(cancel_at: Option<usize>) -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            cancel_at,
+        })
+    }
+}
+
+impl Progress for Recorder {
+    fn on_progress(&self, done: u32, total: u32) {
+        self.calls.lock().unwrap().push((done, total));
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel_at
+            .is_some_and(|at| self.calls.lock().unwrap().len() >= at)
+    }
+}
+
+fn run_compress(
+    name: &str,
+    input: &[u8],
+    level: CompressLevel,
+    progress: Arc<Recorder>,
+) -> (Result<CompressResult, PdfError>, TempFile) {
+    let input = TempFile::new(&format!("{name}-in.pdf"), input);
+    let output = TempFile::new(&format!("{name}-out.pdf"), b"");
+    let result = compress(input.fd(), output.write_fd(), level, progress);
+    (result, output)
+}
+
+fn only_image(bytes: &[u8]) -> Stream {
+    let doc = lopdf::Document::load_mem(bytes).unwrap();
+    let images: Vec<Stream> = doc
+        .objects
+        .values()
+        .filter_map(|object| object.as_stream().ok())
+        .filter(|stream| matches!(stream.dict.get(b"Subtype"), Ok(Object::Name(name)) if name == b"Image"))
+        .cloned()
+        .collect();
+    assert_eq!(images.len(), 1);
+    images.into_iter().next().unwrap()
+}
+
+#[test]
+fn medium_shrinks_photo_and_keeps_text() {
+    let (input, _) = pdf_with_photo();
+    let progress = Recorder::new(None);
+    let (result, output) = run_compress("medium", &input, CompressLevel::Medium, progress.clone());
+    let result = result.unwrap();
+    assert_eq!(result.original_bytes, input.len() as u64);
+    assert_eq!(result.compressed_bytes, output.bytes().len() as u64);
+    assert!(
+        result.compressed_bytes < result.original_bytes / 2,
+        "{result:?}"
+    );
+
+    let image = only_image(&output.bytes());
+    assert_eq!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), 2000);
+    assert_eq!(image.dict.get(b"Height").unwrap().as_i64().unwrap(), 1500);
+
+    let document = open("medium-check.pdf", &output.bytes(), None).unwrap();
+    assert_eq!(document.page_count(), 1);
+    assert_eq!(document.search("holiday photo".into()).unwrap().len(), 1);
+    assert_eq!(progress.calls.lock().unwrap().last(), Some(&(2, 2)));
+}
+
+#[test]
+fn high_is_smaller_than_medium() {
+    let (input, _) = pdf_with_photo();
+    let (medium, _medium_file) = run_compress(
+        "level-medium",
+        &input,
+        CompressLevel::Medium,
+        Recorder::new(None),
+    );
+    let (high, _high_file) = run_compress(
+        "level-high",
+        &input,
+        CompressLevel::High,
+        Recorder::new(None),
+    );
+    assert!(high.unwrap().compressed_bytes < medium.unwrap().compressed_bytes);
+}
+
+#[test]
+fn low_leaves_images_untouched() {
+    let (input, jpeg) = pdf_with_photo();
+    let (result, output) = run_compress("low", &input, CompressLevel::Low, Recorder::new(None));
+    result.unwrap();
+    assert_eq!(only_image(&output.bytes()).content, jpeg);
+}
+
+#[test]
+fn cancel_stops_compression() {
+    let (input, _) = pdf_with_photo();
+    let (result, _output) = run_compress(
+        "cancel",
+        &input,
+        CompressLevel::Medium,
+        Recorder::new(Some(1)),
+    );
+    assert!(matches!(result, Err(PdfError::Cancelled)));
+}
+
+#[test]
+fn refuses_password_protected_pdf() {
+    let (result, _output) = run_compress(
+        "locked",
+        &pdf_with_pages(1, Some(PASSWORD)),
+        CompressLevel::Low,
+        Recorder::new(None),
+    );
+    assert!(matches!(result, Err(PdfError::PasswordRequired)));
 }

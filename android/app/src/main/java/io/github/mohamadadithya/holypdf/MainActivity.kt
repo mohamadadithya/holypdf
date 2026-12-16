@@ -27,10 +27,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             HolyPdfTheme {
                 val navController = rememberNavController()
+                fun openViewer(uri: Uri) = navController.navigate("viewer/${Uri.encode(uri.toString())}")
                 NavHost(navController, startDestination = "home") {
                     composable("home") {
                         HomeScreen(
-                            onOpenFile = { uri -> navController.navigate("viewer/${Uri.encode(uri.toString())}") },
+                            onOpenFile = ::openViewer,
                             onToolClick = { tool -> navController.navigate("tool/${tool.name}") },
                         )
                     }
@@ -41,7 +42,11 @@ class MainActivity : ComponentActivity() {
                     }
                     composable("tool/{name}") { entry ->
                         val tool = Tool.valueOf(entry.arguments?.getString("name").orEmpty())
-                        ToolScreen(tool, onBack = { navController.popBackStack() })
+                        val onBack: () -> Unit = { navController.popBackStack() }
+                        when (tool) {
+                            Tool.Compress -> CompressScreen(viewModel(), onBack, onOpenFile = ::openViewer)
+                            else -> ToolScreen(tool, onBack)
+                        }
                     }
                 }
             }

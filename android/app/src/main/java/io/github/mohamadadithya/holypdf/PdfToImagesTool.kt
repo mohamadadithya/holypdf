@@ -13,7 +13,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.mohamadadithya.holypdf.core.Document
 import io.github.mohamadadithya.holypdf.core.ExportFormat
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+private const val EXPORT_WORKERS = 3
 
 class PdfToImagesViewModel(application: Application) : AndroidViewModel(application) {
     private val context get() = getApplication<Application>()
@@ -36,15 +41,27 @@ class PdfToImagesViewModel(application: Application) : AndroidViewModel(applicat
         task.run(output = null) {
             Document.open(context.readFd(source.uri), null).use { document ->
                 val count = document.pageCount().toInt()
-                for (index in 0 until count) {
-                    if (task.isCancelled) return@run TaskState.Done(null, "Stopped after $index of $count images.")
-                    task.report(index, count)
-                    val bytes = document.exportPage(index.toUInt(), dpi.toUInt(), format)
-                    val name = "${source.baseName}-page-${(index + 1).toString().padStart(count.toString().length, '0')}.$extension"
-                    val target = context.createDocumentIn(folder, name, mimeType)
-                    val stream = context.contentResolver.openOutputStream(target) ?: throw IOException("Cannot write $name")
-                    stream.use { it.write(bytes) }
+                val next = AtomicInteger(0)
+                val saved = AtomicInteger(0)
+                // The core renders one page at a time but encodes outside its lock, so a few
+                // workers keep rendering busy while others encode and write.
+                coroutineScope {
+                    repeat(EXPORT_WORKERS) {
+                        launch {
+                            while (!task.isCancelled) {
+                                val index = next.getAndIncrement()
+                                if (index >= count) break
+                                val bytes = document.exportPage(index.toUInt(), dpi.toUInt(), format)
+                                val name = "${source.baseName}-page-${(index + 1).toString().padStart(count.toString().length, '0')}.$extension"
+                                val target = context.createDocumentIn(folder, name, mimeType)
+                                val stream = context.contentResolver.openOutputStream(target) ?: throw IOException("Cannot write $name")
+                                stream.use { it.write(bytes) }
+                                synchronized(saved) { task.report(saved.incrementAndGet(), count) }
+                            }
+                        }
+                    }
                 }
+                if (task.isCancelled) return@run TaskState.Done(null, "Stopped after ${saved.get()} of $count images.")
                 TaskState.Done(null, "Saved $count images to the folder you chose.")
             }
         }

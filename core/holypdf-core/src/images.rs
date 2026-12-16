@@ -1,8 +1,10 @@
 //! Building a PDF from images: one page per image.
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
 use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -10,7 +12,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, Stream};
 
 use crate::edit::replace_page_tree;
-use crate::{PdfError, Progress, file_from_fd, save_document};
+use crate::{PdfError, Progress, file_from_fd, parallel_map, save_document};
 
 /// The long side of every page, in points: the height of A4.
 const PAGE_LONG_SIDE: f32 = 842.0;
@@ -40,18 +42,21 @@ pub fn images_to_pdf(
     let catalog_id =
         document.add_object(Dictionary::from_iter([("Type", Object::from("Catalog"))]));
     document.trailer.set("Root", catalog_id);
+    let images = parallel_map(
+        inputs.into_iter().enumerate().collect(),
+        total,
+        progress.as_ref(),
+        |(index, mut input)| {
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes)?;
+            pdf_image(bytes).ok_or_else(|| PdfError::InvalidInput {
+                reason: format!("image {} is not a JPEG, PNG or WebP file", index + 1),
+            })
+        },
+    )?;
     let mut kids = Vec::new();
-    for (index, mut input) in inputs.into_iter().enumerate() {
-        if progress.is_cancelled() {
-            return Err(PdfError::Cancelled);
-        }
-        progress.on_progress(index as u32, total);
-        let mut bytes = Vec::new();
-        input.read_to_end(&mut bytes)?;
-        let image = pdf_image(bytes).ok_or_else(|| PdfError::InvalidInput {
-            reason: format!("image {} is not a JPEG, PNG or WebP file", index + 1),
-        })?;
-        kids.push(add_page(&mut document, image));
+    for image in images {
+        kids.push(add_page(&mut document, image?));
     }
     progress.on_progress(total - 1, total);
     replace_page_tree(&mut document, &kids)?;
@@ -82,6 +87,11 @@ fn pdf_image(bytes: Vec<u8>) -> Option<PdfImage> {
     ) {
         return None;
     }
+    if format == ImageFormat::Png
+        && let Some(image) = png_as_is(&bytes)
+    {
+        return Some(image);
+    }
     let mut decoder = reader.into_decoder().ok()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let color = decoder.color_type();
@@ -97,7 +107,7 @@ fn pdf_image(bytes: Vec<u8>) -> Option<PdfImage> {
             "DeviceRGB"
         };
         return Some(PdfImage {
-            stream: image_stream(width, height, color_space, Some("DCTDecode"), bytes),
+            stream: image_stream(width, height, color_space, "DCTDecode", bytes),
             width,
             height,
         });
@@ -113,14 +123,72 @@ fn pdf_image(bytes: Vec<u8>) -> Option<PdfImage> {
             .encode_image(&rgb)
             .ok()?;
         return Some(PdfImage {
-            stream: image_stream(width, height, "DeviceRGB", Some("DCTDecode"), jpeg),
+            stream: image_stream(width, height, "DeviceRGB", "DCTDecode", jpeg),
             width,
             height,
         });
     }
-    // Raw pixels; document.compress() stores them with FlateDecode.
+    // Deflated here, on a worker thread, at the default level: document.compress() would use
+    // the slowest level, which takes several times longer for a few percent.
+    let mut deflated = ZlibEncoder::new(Vec::new(), Compression::default());
+    deflated.write_all(rgb.as_raw()).ok()?;
     Some(PdfImage {
-        stream: image_stream(width, height, "DeviceRGB", None, rgb.into_raw()),
+        stream: image_stream(
+            width,
+            height,
+            "DeviceRGB",
+            "FlateDecode",
+            deflated.finish().ok()?,
+        ),
+        width,
+        height,
+    })
+}
+
+/// Embeds a PNG's compressed pixels without decoding them: PDF reads PNG row filters through
+/// `/Predictor 15`. Only for 8-bit gray or RGB, not interlaced, with no transparency (`tRNS`)
+/// and no EXIF (`eXIf`, which may turn the image); anything else is decoded instead.
+fn png_as_is(bytes: &[u8]) -> Option<PdfImage> {
+    let mut rest = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    let mut header = None;
+    let mut pixels = Vec::new();
+    while rest.len() >= 12 {
+        let length = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
+        let kind = &rest[4..8];
+        let data = rest.get(8..8 + length)?;
+        match kind {
+            b"IHDR" if data.len() == 13 => header = Some(data),
+            b"IDAT" => pixels.extend_from_slice(data),
+            b"tRNS" | b"eXIf" => return None,
+            b"IEND" => break,
+            _ => {}
+        }
+        rest = rest.get(12 + length..)?;
+    }
+    let header = header?;
+    let width = u32::from_be_bytes(header[..4].try_into().ok()?);
+    let height = u32::from_be_bytes(header[4..8].try_into().ok()?);
+    let (bit_depth, color_type, interlace) = (header[8], header[9], header[12]);
+    let (color_space, colors) = match color_type {
+        0 => ("DeviceGray", 1),
+        2 => ("DeviceRGB", 3),
+        _ => return None,
+    };
+    if bit_depth != 8 || interlace != 0 || width == 0 || height == 0 || pixels.is_empty() {
+        return None;
+    }
+    let mut stream = image_stream(width, height, color_space, "FlateDecode", pixels);
+    stream.dict.set(
+        "DecodeParms",
+        Dictionary::from_iter([
+            ("Predictor", Object::from(15)),
+            ("Colors", colors.into()),
+            ("BitsPerComponent", 8.into()),
+            ("Columns", i64::from(width).into()),
+        ]),
+    );
+    Some(PdfImage {
+        stream,
         width,
         height,
     })
@@ -141,22 +209,21 @@ fn image_stream(
     width: u32,
     height: u32,
     color_space: &str,
-    filter: Option<&str>,
+    filter: &str,
     content: Vec<u8>,
 ) -> Stream {
-    let mut dict = Dictionary::from_iter([
+    let dict = Dictionary::from_iter([
         ("Type", Object::from("XObject")),
         ("Subtype", "Image".into()),
         ("Width", i64::from(width).into()),
         ("Height", i64::from(height).into()),
         ("ColorSpace", color_space.into()),
         ("BitsPerComponent", 8.into()),
+        ("Filter", filter.into()),
     ]);
-    if let Some(filter) = filter {
-        dict.set("Filter", filter);
-    }
+    // Already compressed; document.compress() must leave it alone.
     let mut stream = Stream::new(dict, content);
-    stream.allows_compression = filter.is_none();
+    stream.allows_compression = false;
     stream
 }
 

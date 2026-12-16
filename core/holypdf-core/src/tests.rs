@@ -771,3 +771,62 @@ fn parses_page_ranges() {
         );
     }
 }
+
+#[test]
+fn parallel_work_keeps_order_and_reports_every_step() {
+    let recorder = Recorder::new(None);
+    let squares =
+        crate::parallel_map((0..100u64).collect(), 100, recorder.as_ref(), |n| n * n).unwrap();
+    assert_eq!(squares, (0..100u64).map(|n| n * n).collect::<Vec<_>>());
+    let calls = recorder.calls.lock().unwrap();
+    assert_eq!(calls.first(), Some(&(0, 100)));
+    assert!(
+        calls.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "progress only moves forward"
+    );
+}
+
+fn png(image: image::DynamicImage) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn opaque_pngs_are_embedded_without_decoding() {
+    let rgb = png(image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(
+        120,
+        80,
+        |x, _| {
+            if x < 60 {
+                image::Rgb([200, 30, 30])
+            } else {
+                image::Rgb([30, 30, 200])
+            }
+        },
+    )));
+    let gray = png(image::DynamicImage::ImageLuma8(
+        image::GrayImage::from_pixel(50, 100, image::Luma([90])),
+    ));
+    let (result, output) = run_tool("png-as-is", &[&rgb, &gray], |fds, out| {
+        images_to_pdf(fds, out, Recorder::new(None))
+    });
+    result.unwrap();
+    let doc = lopdf::Document::load_mem(&output.bytes()).unwrap();
+    let predicted = doc
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| s.dict.get(b"DecodeParms").is_ok())
+        .count();
+    assert_eq!(predicted, 2, "both PNGs keep their own compressed data");
+    let document = open("png-as-is-check.pdf", &output.bytes(), None).unwrap();
+    let page = document.render_page(0, 120).unwrap();
+    let pixel = |x: usize, y: usize| page.pixels[(y * page.width as usize + x) * 4..][..3].to_vec();
+    assert_eq!(pixel(10, 40), vec![200, 30, 30]);
+    assert_eq!(pixel(110, 40), vec![30, 30, 200]);
+    let page = document.render_page(1, 50).unwrap();
+    assert_eq!(&page.pixels[..3], &[90, 90, 90]);
+}

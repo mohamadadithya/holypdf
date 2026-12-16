@@ -2,7 +2,9 @@
 
 use std::fs::File;
 use std::os::fd::{FromRawFd, RawFd};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use pdfium_render::prelude::*;
 
@@ -16,6 +18,65 @@ pub use compress::{CompressLevel, CompressResult, compress};
 pub use edit::{PageEdit, merge, parse_page_ranges, rearrange};
 pub use images::images_to_pdf;
 pub use security::{decrypt, encrypt};
+
+/// Most images worked on at once. A full-size photo takes tens of MiB while decoded.
+// shortcut: a fixed worker cap, not a memory budget; size it from free memory if low-end phones run out.
+const MAX_WORKERS: usize = 4;
+
+/// Runs `work` on every item on up to `MAX_WORKERS` threads and returns the results in order.
+/// Progress goes out as `done` of `total`, counting from `done = 0`. The calling thread alone
+/// reports progress and checks for cancellation, so foreign callbacks stay on it.
+pub(crate) fn parallel_map<T: Send, R: Send>(
+    items: Vec<T>,
+    total: u32,
+    progress: &dyn Progress,
+    work: impl Fn(T) -> R + Sync,
+) -> Result<Vec<R>, PdfError> {
+    let count = items.len();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, MAX_WORKERS)
+        .min(count.max(1));
+    let queue = Mutex::new(items.into_iter().enumerate());
+    let results = Mutex::new(Vec::with_capacity(count));
+    let finished = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    while !cancelled.load(Ordering::Relaxed) {
+                        let Some((index, item)) = queue.lock().unwrap().next() else {
+                            break;
+                        };
+                        let result = work(item);
+                        results.lock().unwrap().push((index, result));
+                        finished.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+        let mut reported = None;
+        // Ends when every worker has stopped, even one that panicked; the scope then re-raises it.
+        while !handles.iter().all(|handle| handle.is_finished()) {
+            let done = finished.load(Ordering::Relaxed);
+            if reported != Some(done) {
+                progress.on_progress(done as u32, total);
+                reported = Some(done);
+            }
+            if progress.is_cancelled() {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    if cancelled.into_inner() {
+        return Err(PdfError::Cancelled);
+    }
+    let mut results = results.into_inner().unwrap();
+    results.sort_unstable_by_key(|(index, _)| *index);
+    Ok(results.into_iter().map(|(_, result)| result).collect())
+}
 
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 static PDFIUM_INIT: Mutex<()> = Mutex::new(());

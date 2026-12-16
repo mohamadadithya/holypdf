@@ -4,11 +4,10 @@
 use std::sync::Arc;
 
 use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
-use crate::{PdfError, Progress, file_from_fd, load_editable, save_document};
+use crate::{PdfError, Progress, file_from_fd, load_editable, parallel_map, save_document};
 
 /// Images above this many pixels are left alone: decoding them could exhaust a phone's memory.
 const MAX_IMAGE_PIXELS: u64 = 50_000_000;
@@ -61,21 +60,25 @@ pub fn compress(
     document.prune_objects();
     document.delete_zero_length_streams();
 
-    let images = match level.image_settings() {
-        Some(_) => image_ids(&document),
+    let images: Vec<(ObjectId, Stream)> = match level.image_settings() {
+        Some(_) => image_ids(&document)
+            .into_iter()
+            .filter_map(|id| match document.objects.remove(&id) {
+                Some(Object::Stream(stream)) => Some((id, stream)),
+                _ => None,
+            })
+            .collect(),
         None => Vec::new(),
     };
     // One step per image, plus one for writing the file.
     let total = images.len() as u32 + 1;
     if let Some((quality, max_side)) = level.image_settings() {
-        for (done, id) in images.iter().enumerate() {
-            if progress.is_cancelled() {
-                return Err(PdfError::Cancelled);
-            }
-            progress.on_progress(done as u32, total);
-            if let Some(Object::Stream(stream)) = document.objects.get_mut(id) {
-                recompress_image(stream, quality, max_side);
-            }
+        let recompressed = parallel_map(images, total, progress.as_ref(), |(id, mut stream)| {
+            recompress_image(&mut stream, quality, max_side);
+            (id, stream)
+        })?;
+        for (id, stream) in recompressed {
+            document.objects.insert(id, Object::Stream(stream));
         }
     }
     if progress.is_cancelled() {
@@ -111,7 +114,8 @@ fn recompress_image(stream: &mut Stream, quality: u8, max_side: u32) {
         return;
     };
     let resized = if image.width().max(image.height()) > max_side {
-        image.resize(max_side, max_side, FilterType::Triangle)
+        // Area averaging in integers: as fast as a filtered resize, without its full-size float buffer.
+        image.thumbnail(max_side, max_side)
     } else {
         image
     };

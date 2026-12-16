@@ -1,7 +1,6 @@
 //! Makes PDFs smaller: drops unused objects, packs objects into compressed streams,
 //! and, at the lossy levels, re-encodes large images as smaller JPEGs.
 
-use std::io::{BufWriter, Write};
 use std::sync::Arc;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -9,7 +8,7 @@ use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
-use crate::{PdfError, Progress, file_from_fd};
+use crate::{PdfError, Progress, file_from_fd, load_editable, save_document};
 
 /// Images above this many pixels are left alone: decoding them could exhaust a phone's memory.
 const MAX_IMAGE_PIXELS: u64 = 50_000_000;
@@ -53,16 +52,11 @@ pub fn compress(
     level: CompressLevel,
     progress: Arc<dyn Progress>,
 ) -> Result<CompressResult, PdfError> {
+    // Take both descriptors first, so each is closed whatever fails.
     let input = file_from_fd(input_fd)?;
     let output = file_from_fd(output_fd)?;
     let original_bytes = input.metadata()?.len();
-    let mut document = Document::load_from(input).map_err(|error| match error {
-        lopdf::Error::Decryption(_) | lopdf::Error::InvalidPassword => PdfError::PasswordRequired,
-        _ => PdfError::InvalidPdf,
-    })?;
-    if document.is_encrypted() || document.trailer.get(b"Encrypt").is_ok() {
-        return Err(PdfError::PasswordRequired);
-    }
+    let mut document = load_editable(input)?;
 
     document.prune_objects();
     document.delete_zero_length_streams();
@@ -90,15 +84,7 @@ pub fn compress(
     progress.on_progress(total - 1, total);
 
     document.compress();
-    let mut writer = BufWriter::new(output);
-    document
-        .save_modern(&mut writer)
-        .map_err(|error| PdfError::Io {
-            reason: error.to_string(),
-        })?;
-    writer.flush()?;
-    let output = writer.into_inner().map_err(|error| error.into_error())?;
-    let compressed_bytes = output.metadata()?.len();
+    let compressed_bytes = save_document(&mut document, output)?;
     progress.on_progress(total, total);
     Ok(CompressResult {
         original_bytes,

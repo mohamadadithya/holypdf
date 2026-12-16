@@ -67,11 +67,11 @@ Each phase starts after the previous one meets its done criteria.
 ## Phase 4: PDF Manipulation Tools
 
 **Deliverables**
-- [ ] Merge multiple PDFs
-- [ ] Split a PDF by page range
-- [ ] Rotate, delete, and reorder pages
-- [ ] Convert images to PDF and PDF to images
-- [ ] Add and remove a PDF password
+- [x] Merge multiple PDFs
+- [x] Split a PDF by page range
+- [x] Rotate, delete, and reorder pages
+- [x] Convert images to PDF and PDF to images
+- [x] Add and remove a PDF password
 
 **Done when**
 - Every tool has unit tests in the Rust core and passes manual testing on the test devices.

@@ -16,7 +16,8 @@ required-features = ["cli"]
 cli = ["uniffi/cli"]
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+getrandom = "0.4"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 lopdf = "0.48"
 # pdfium_8179 must match VERSION in scripts/fetch-pdfium.sh.
 pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }

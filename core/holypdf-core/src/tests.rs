@@ -2,6 +2,7 @@ use super::*;
 use lopdf::content::{Content, Operation};
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use lopdf::{Object, Stream, StringFormat, dictionary};
+use std::io::Cursor;
 use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -397,4 +398,376 @@ fn refuses_password_protected_pdf() {
         Recorder::new(None),
     );
     assert!(matches!(result, Err(PdfError::PasswordRequired)));
+}
+
+// ---- Page tools, merge, images and passwords ----
+
+/// Moves every page's MediaBox and Resources up to the page tree root, so pages inherit them.
+fn with_inherited_attributes(bytes: &[u8]) -> Vec<u8> {
+    let mut doc = lopdf::Document::load_mem(bytes).unwrap();
+    let page_ids: Vec<_> = doc.get_pages().into_values().collect();
+    let first = doc.get_dictionary(page_ids[0]).unwrap().clone();
+    let root = first.get(b"Parent").unwrap().as_reference().unwrap();
+    for id in &page_ids {
+        let page = doc.get_dictionary_mut(*id).unwrap();
+        page.remove(b"MediaBox");
+        page.remove(b"Resources");
+    }
+    let tree = doc.get_dictionary_mut(root).unwrap();
+    tree.set("MediaBox", first.get(b"MediaBox").unwrap().clone());
+    tree.set("Resources", first.get(b"Resources").unwrap().clone());
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Runs a tool that reads `inputs` and writes one output file; returns its result and the output.
+fn run_tool<T>(
+    name: &str,
+    inputs: &[&[u8]],
+    tool: impl FnOnce(Vec<i32>, i32) -> Result<T, PdfError>,
+) -> (Result<T, PdfError>, TempFile) {
+    let files: Vec<TempFile> = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| TempFile::new(&format!("{name}-in{i}"), bytes))
+        .collect();
+    let output = TempFile::new(&format!("{name}-out.pdf"), b"");
+    let result = tool(files.iter().map(TempFile::fd).collect(), output.write_fd());
+    (result, output)
+}
+
+/// Pages on which `text` appears, from 0.
+fn pages_with(document: &Document, text: &str) -> Vec<u32> {
+    document
+        .search(text.into())
+        .unwrap()
+        .iter()
+        .map(|hit| hit.page)
+        .collect()
+}
+
+fn all_stream_text(bytes: &[u8]) -> String {
+    let mut doc = lopdf::Document::load_mem(bytes).unwrap();
+    doc.decompress();
+    doc.objects
+        .values()
+        .filter_map(|object| object.as_stream().ok())
+        .map(|stream| String::from_utf8_lossy(&stream.content).into_owned())
+        .collect()
+}
+
+#[test]
+fn rearrange_picks_orders_and_rotates_pages() {
+    let input = with_inherited_attributes(&pdf_with_pages(3, None));
+    let edits = vec![
+        PageEdit {
+            index: 2,
+            rotation: 90,
+        },
+        PageEdit {
+            index: 0,
+            rotation: 0,
+        },
+    ];
+    let (result, output) = run_tool("rearrange", &[&input], |fds, out| {
+        rearrange(fds[0], out, edits)
+    });
+    result.unwrap();
+    let document = open("rearrange-check.pdf", &output.bytes(), None).unwrap();
+    assert_eq!(document.page_count(), 2);
+    assert_eq!(pages_with(&document, "Page 3 of"), vec![0]);
+    assert_eq!(pages_with(&document, "Page 1 of"), vec![1]);
+    let sizes = document.page_sizes().unwrap();
+    assert_eq!(
+        sizes[0],
+        PageSize {
+            width: 842.0,
+            height: 595.0
+        },
+        "the turned page lies on its side"
+    );
+    assert_eq!(
+        sizes[1],
+        PageSize {
+            width: 595.0,
+            height: 842.0
+        }
+    );
+    // A removed page leaves nothing behind in the file.
+    assert!(!all_stream_text(&output.bytes()).contains("Page 2 of"));
+}
+
+#[test]
+fn rearrange_rejects_bad_selections() {
+    let input = pdf_with_pages(2, None);
+    let cases = [
+        vec![],
+        vec![PageEdit {
+            index: 2,
+            rotation: 0,
+        }],
+        vec![PageEdit {
+            index: 0,
+            rotation: 45,
+        }],
+        vec![
+            PageEdit {
+                index: 1,
+                rotation: 0,
+            },
+            PageEdit {
+                index: 1,
+                rotation: 0,
+            },
+        ],
+    ];
+    for (case, edits) in cases.into_iter().enumerate() {
+        let (result, _output) = run_tool(&format!("bad-{case}"), &[&input], |fds, out| {
+            rearrange(fds[0], out, edits)
+        });
+        assert!(
+            matches!(
+                result,
+                Err(PdfError::InvalidInput { .. } | PdfError::PageOutOfRange { .. })
+            ),
+            "case {case}"
+        );
+    }
+}
+
+#[test]
+fn merge_keeps_every_page_in_order() {
+    let first = pdf_with_pages(3, None);
+    let second = with_inherited_attributes(&pdf_with_pages(2, None));
+    let (result, output) = run_tool("merge", &[&first, &second], |fds, out| {
+        merge(fds, out, Recorder::new(None))
+    });
+    result.unwrap();
+    let document = open("merge-check.pdf", &output.bytes(), None).unwrap();
+    assert_eq!(document.page_count(), 5);
+    assert_eq!(pages_with(&document, "Page 1 of"), vec![0, 3]);
+    assert_eq!(pages_with(&document, "Page 3 of"), vec![2]);
+    assert_eq!(
+        document.page_sizes().unwrap(),
+        vec![
+            PageSize {
+                width: 595.0,
+                height: 842.0
+            };
+            5
+        ]
+    );
+}
+
+#[test]
+fn merge_needs_two_files_and_refuses_locked_ones() {
+    let plain = pdf_with_pages(1, None);
+    let (one, _a) = run_tool("merge-one", &[&plain], |fds, out| {
+        merge(fds, out, Recorder::new(None))
+    });
+    assert!(matches!(one, Err(PdfError::InvalidInput { .. })));
+    let locked = pdf_with_pages(1, Some(PASSWORD));
+    let (with_locked, _b) = run_tool("merge-locked", &[&plain, &locked], |fds, out| {
+        merge(fds, out, Recorder::new(None))
+    });
+    assert!(matches!(with_locked, Err(PdfError::PasswordRequired)));
+}
+
+#[test]
+fn encrypt_then_decrypt_round_trips() {
+    let input = pdf_with_pages(2, None);
+    let (result, locked) = run_tool("encrypt", &[&input], |fds, out| {
+        encrypt(fds[0], out, PASSWORD.into())
+    });
+    result.unwrap();
+    let locked = locked.bytes();
+    let encrypt_dict = lopdf::Document::load_mem_with_options(
+        &locked,
+        lopdf::LoadOptions::with_password(PASSWORD),
+    )
+    .map(|doc| doc.was_encrypted())
+    .unwrap();
+    assert!(encrypt_dict);
+    assert!(
+        String::from_utf8_lossy(&locked).contains("/V 5"),
+        "AES-256 (V 5) encryption"
+    );
+    assert!(matches!(
+        open("enc-none.pdf", &locked, None),
+        Err(PdfError::PasswordRequired)
+    ));
+    assert_eq!(
+        open("enc-right.pdf", &locked, Some(PASSWORD))
+            .unwrap()
+            .page_count(),
+        2
+    );
+
+    let (wrong, _w) = run_tool("decrypt-wrong", &[&locked], |fds, out| {
+        decrypt(fds[0], out, "nope".into())
+    });
+    assert!(matches!(wrong, Err(PdfError::WrongPassword)));
+    let (result, unlocked) = run_tool("decrypt", &[&locked], |fds, out| {
+        decrypt(fds[0], out, PASSWORD.into())
+    });
+    result.unwrap();
+    let document = open("dec-check.pdf", &unlocked.bytes(), None).unwrap();
+    assert_eq!(pages_with(&document, "Page 2 of"), vec![1]);
+}
+
+#[test]
+fn decrypt_handles_older_rc4_files_and_refuses_plain_ones() {
+    let (result, unlocked) = run_tool(
+        "decrypt-rc4",
+        &[&pdf_with_pages(1, Some(PASSWORD))],
+        |fds, out| decrypt(fds[0], out, PASSWORD.into()),
+    );
+    result.unwrap();
+    assert_eq!(
+        open("rc4-check.pdf", &unlocked.bytes(), None)
+            .unwrap()
+            .page_count(),
+        1
+    );
+    let (plain, _p) = run_tool("decrypt-plain", &[&pdf_with_pages(1, None)], |fds, out| {
+        decrypt(fds[0], out, PASSWORD.into())
+    });
+    assert!(matches!(plain, Err(PdfError::InvalidInput { .. })));
+    let (again, _a) = run_tool(
+        "encrypt-locked",
+        &[&pdf_with_pages(1, Some(PASSWORD))],
+        |fds, out| encrypt(fds[0], out, "x".into()),
+    );
+    assert!(matches!(again, Err(PdfError::PasswordRequired)));
+}
+
+fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+    });
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+        .encode_image(&image)
+        .unwrap();
+    bytes
+}
+
+/// Inserts an EXIF block after the JPEG start marker that says "rotate 90 degrees clockwise to view".
+fn with_exif_rotation(jpeg: &[u8]) -> Vec<u8> {
+    let mut tiff = vec![0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00];
+    tiff.extend([
+        0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+    ]);
+    tiff.extend([0x00, 0x00, 0x00, 0x00]);
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend(tiff);
+    let length = (payload.len() + 2) as u16;
+    let mut out = jpeg[..2].to_vec();
+    out.extend([0xFF, 0xE1]);
+    out.extend(length.to_be_bytes());
+    out.extend(payload);
+    out.extend(&jpeg[2..]);
+    out
+}
+
+fn png_with_transparency() -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(100, 50, |x, _| {
+        image::Rgba([0, 0, 255, if x < 50 { 0 } else { 255 }])
+    });
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn images_become_one_page_each() {
+    let photo = jpeg(300, 200);
+    let rotated = with_exif_rotation(&jpeg(300, 200));
+    let png = png_with_transparency();
+    let (result, output) = run_tool("images", &[&photo, &rotated, &png], |fds, out| {
+        images_to_pdf(fds, out, Recorder::new(None))
+    });
+    result.unwrap();
+    let document = open("images-check.pdf", &output.bytes(), None).unwrap();
+    let sizes = document.page_sizes().unwrap();
+    assert_eq!(
+        sizes[0],
+        PageSize {
+            width: 842.0,
+            height: 842.0 * 200.0 / 300.0
+        }
+    );
+    assert_eq!(
+        sizes[1],
+        PageSize {
+            width: 842.0 * 200.0 / 300.0,
+            height: 842.0
+        },
+        "EXIF rotation stands the photo upright"
+    );
+    assert_eq!(
+        sizes[2],
+        PageSize {
+            width: 842.0,
+            height: 421.0
+        }
+    );
+    // The plain JPEG is embedded byte for byte, without re-encoding.
+    let doc = lopdf::Document::load_mem(&output.bytes()).unwrap();
+    assert!(
+        doc.objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .any(|s| s.content == photo)
+    );
+    // Transparent PNG pixels land on white paper.
+    let page = document.render_page(2, 200).unwrap();
+    assert_eq!(&page.pixels[..4], &[255, 255, 255, 255]);
+}
+
+#[test]
+fn images_to_pdf_rejects_non_images() {
+    let (result, _output) = run_tool("not-image", &[b"plain text"], |fds, out| {
+        images_to_pdf(fds, out, Recorder::new(None))
+    });
+    assert!(matches!(result, Err(PdfError::InvalidInput { .. })));
+}
+
+#[test]
+fn exports_pages_as_images() {
+    let document = open("export.pdf", &pdf_with_pages(1, None), None).unwrap();
+    for format in [ExportFormat::Jpeg, ExportFormat::Png] {
+        let bytes = document.export_page(0, 144, format).unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(
+            (image.width(), image.height()),
+            (1190, 1684),
+            "{format:?} at 144 dpi is twice the point size"
+        );
+    }
+}
+
+#[test]
+fn parses_page_ranges() {
+    assert_eq!(
+        parse_page_ranges("1-3, 5,8 - 10".into(), 10).unwrap(),
+        vec![vec![0, 1, 2], vec![4], vec![7, 8, 9]]
+    );
+    assert_eq!(
+        parse_page_ranges("3-1".into(), 3).unwrap(),
+        vec![vec![2, 1, 0]]
+    );
+    assert_eq!(parse_page_ranges(" 2 ,".into(), 3).unwrap(), vec![vec![1]]);
+    for bad in ["", " , ", "0", "4", "1-4", "a", "1-", "2-x"] {
+        assert!(
+            matches!(
+                parse_page_ranges(bad.into(), 3),
+                Err(PdfError::InvalidInput { .. })
+            ),
+            "{bad:?}"
+        );
+    }
 }

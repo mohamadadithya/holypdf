@@ -53,8 +53,9 @@ Versions are the latest on crates.io as of 2026-12-16.
 |---|---|---|---|
 | [`pdfium-render`](https://crates.io/crates/pdfium-render) | 0.9.7 | MIT OR Apache-2.0 | Binds to `libpdfium.so` at runtime |
 | PDFium binaries ([bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)) | `chromium/8179`, fetched by [`scripts/fetch-pdfium.sh`](../scripts/fetch-pdfium.sh) | PDFium: BSD-3-Clause and Apache-2.0 | Prebuilt `libpdfium.so` for each Android ABI |
-| [`lopdf`](https://crates.io/crates/lopdf) | 0.48.0 | MIT | Compression; editing tools from Phase 4 |
-| [`image`](https://crates.io/crates/image) | 0.25.10 | MIT OR Apache-2.0 | JPEG only (`default-features = false`) |
+| [`lopdf`](https://crates.io/crates/lopdf) | 0.48.0 | MIT | Compression, page edits, merge, images to PDF, passwords |
+| [`image`](https://crates.io/crates/image) | 0.25.10 | MIT OR Apache-2.0 | JPEG, PNG and WebP only (`default-features = false`) |
+| [`getrandom`](https://crates.io/crates/getrandom) | 0.4 | MIT OR Apache-2.0 | Encryption keys |
 | [`uniffi`](https://crates.io/crates/uniffi) | 0.33.0 | MPL-2.0 | File-level copyleft. Using it unmodified as a dependency puts no obligation on HolyPDF's own code. |
 | [`cargo-ndk`](https://crates.io/crates/cargo-ndk) | 4.1.2 | Apache-2.0 OR MIT | Build tool only, not shipped |
 
@@ -77,8 +78,14 @@ The API is synchronous. Kotlin calls it from one background thread per document 
 | `render_page(index, width)` | 2 | RGBA pixels at `width`; the height follows the page's aspect ratio |
 | `search(query)` | 2 | Case-insensitive matches, each with its page and boxes in points |
 | `compress(input_fd, output_fd, level, progress)` | 3 | Drops unused objects and packs streams; Medium and High re-encode large RGB and gray images as JPEG. Refuses password-protected files |
+| `rearrange(input_fd, output_fd, pages)` | 4 | Pages in a new order, each turned by a multiple of 90°. Split, Pages and delete all use it; a removed page and everything only it used leave the file |
+| `parse_page_ranges(text, page_count)` | 4 | `"1-3, 5, 8-10"` into one page list per range, for Split |
+| `merge(input_fds, output_fd, progress)` | 4 | All pages of every input, in order. Interactive form fields are dropped |
+| `images_to_pdf(image_fds, output_fd, progress)` | 4 | One page per JPEG, PNG or WebP. Plain JPEGs are embedded as they are; EXIF orientation is applied; transparency lands on white |
+| `Document::export_page(index, dpi, format)` | 4 | A page as JPEG or PNG, for PDF to images |
+| `encrypt(input_fd, output_fd, password)`, `decrypt(...)` | 4 | Adds a password with AES-256, or removes one |
 
-Phase 3 and 4 tools take input fds, an output fd, options, and a `Progress` callback that Kotlin implements:
+Tools that may run long take a `Progress` callback that Kotlin implements:
 
 ```rust
 #[uniffi::export(with_foreign)]
@@ -94,6 +101,8 @@ pub trait Progress: Send + Sync {
 - **PDFium calls are serialized.** PDFium is not thread-safe. `pdfium-render` guards each call with a lock, and `Document` holds a lock per document so one page's calls stay together.
 - **Pages render to RGBA bytes,** which Kotlin copies into a `Bitmap`. This costs one copy per page across the FFI boundary. Nobody reported stutter on the test phone, so rendering straight into the `Bitmap` through JNI stays unbuilt.
 - **Cancellation is cooperative.** Long operations call `is_cancelled()` between steps and return `PdfError::Cancelled`. Kotlin deletes the partial output.
+- **Editing tools refuse password-protected input,** including PDFs that open without a password but restrict editing. Writing them back would silently drop the protection. Unlock removes it first.
+- **Tools that make several files (Split, PDF to images) write into a folder the user picks** through `OpenDocumentTree`. Tools that make one file write to app storage first and offer Save as, Share and Open.
 - **Tool output goes to `filesDir/output/`, not `cacheDir`.** Android purges `cacheDir` when storage runs low, even while a file is being written. Each run deletes the previous result, and `FileProvider` serves the file for Open and Share. Auto backup is off so these files never reach a backup.
 
 ## Android

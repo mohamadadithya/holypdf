@@ -43,9 +43,16 @@ class MainActivity : ComponentActivity() {
                     composable("tool/{name}") { entry ->
                         val tool = Tool.valueOf(entry.arguments?.getString("name").orEmpty())
                         val onBack: () -> Unit = { navController.popBackStack() }
+                        val application = LocalContext.current.applicationContext as Application
                         when (tool) {
-                            Tool.Compress -> CompressScreen(viewModel(), onBack, onOpenFile = ::openViewer)
-                            else -> ToolScreen(tool, onBack)
+                            Tool.Compress -> CompressScreen(viewModel(), onBack, ::openViewer)
+                            Tool.Merge -> MergeScreen(viewModel(), onBack, ::openViewer)
+                            Tool.Split -> SplitScreen(viewModel(), onBack, ::openViewer)
+                            Tool.Pages -> PagesScreen(viewModel(), onBack, ::openViewer)
+                            Tool.ImagesToPdf -> ImagesToPdfScreen(viewModel(), onBack, ::openViewer)
+                            Tool.PdfToImages -> PdfToImagesScreen(viewModel(), onBack, ::openViewer)
+                            Tool.Protect -> PasswordScreen(viewModel { PasswordViewModel(application, protect = true) }, onBack, ::openViewer)
+                            Tool.Unlock -> PasswordScreen(viewModel { PasswordViewModel(application, protect = false) }, onBack, ::openViewer)
                         }
                     }
                 }

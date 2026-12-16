@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 
 /**
  * A tool's result, kept in app storage until the user decides where it goes.
@@ -59,3 +62,28 @@ fun Context.documentInfo(uri: Uri): Pair<String, Long?> {
     }
     return info ?: ((uri.lastPathSegment ?: "PDF") to null)
 }
+
+/** A document the user picked: where it is, its name, and its size in bytes when known. */
+data class SourceFile(val uri: Uri, val name: String, val bytes: Long?)
+
+fun Context.sourceFile(uri: Uri): SourceFile {
+    val (name, bytes) = documentInfo(uri)
+    return SourceFile(uri, name, bytes)
+}
+
+/** A read-only descriptor for the Rust core, which takes ownership of it. */
+fun Context.readFd(uri: Uri): Int =
+    contentResolver.openFileDescriptor(uri, "r")?.detachFd() ?: throw FileNotFoundException(uri.toString())
+
+/** A write descriptor for the Rust core, which takes ownership of it. */
+fun Context.writeFd(uri: Uri): Int =
+    contentResolver.openFileDescriptor(uri, "wt")?.detachFd() ?: throw FileNotFoundException(uri.toString())
+
+/** Creates a new file in a folder the user picked. The provider renames it if the name is taken. */
+fun Context.createDocumentIn(tree: Uri, name: String, mimeType: String): Uri {
+    val folder = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+    return DocumentsContract.createDocument(contentResolver, folder, mimeType, name) ?: throw IOException("Cannot create $name")
+}
+
+/** The name without a trailing ".pdf", for naming derived files. */
+val SourceFile.baseName: String get() = name.removeSuffix(".pdf").removeSuffix(".PDF")

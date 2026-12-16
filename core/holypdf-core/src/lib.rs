@@ -9,7 +9,13 @@ use pdfium_render::prelude::*;
 uniffi::setup_scaffolding!();
 
 mod compress;
+mod edit;
+mod images;
+mod security;
 pub use compress::{CompressLevel, CompressResult, compress};
+pub use edit::{PageEdit, merge, parse_page_ranges, rearrange};
+pub use images::images_to_pdf;
+pub use security::{decrypt, encrypt};
 
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 static PDFIUM_INIT: Mutex<()> = Mutex::new(());
@@ -32,6 +38,8 @@ pub enum PdfError {
     Pdfium { reason: String },
     #[error("the operation was cancelled")]
     Cancelled,
+    #[error("{reason}")]
+    InvalidInput { reason: String },
 }
 
 impl From<std::io::Error> for PdfError {
@@ -47,6 +55,32 @@ impl From<std::io::Error> for PdfError {
 pub trait Progress: Send + Sync {
     fn on_progress(&self, done: u32, total: u32);
     fn is_cancelled(&self) -> bool;
+}
+
+/// Loads a PDF for editing with lopdf. Refuses password-protected files, including ones that open
+/// without a password but restrict editing: writing them back would drop their protection.
+fn load_editable(file: File) -> Result<lopdf::Document, PdfError> {
+    let document = lopdf::Document::load_from(file).map_err(|error| match error {
+        lopdf::Error::Decryption(_) | lopdf::Error::InvalidPassword => PdfError::PasswordRequired,
+        lopdf::Error::IO(error) => error.into(),
+        _ => PdfError::InvalidPdf,
+    })?;
+    if document.is_encrypted() || document.was_encrypted() {
+        return Err(PdfError::PasswordRequired);
+    }
+    Ok(document)
+}
+
+/// Writes `document` with object streams to `output`. Returns the file size.
+fn save_document(document: &mut lopdf::Document, output: File) -> Result<u64, PdfError> {
+    let mut writer = std::io::BufWriter::new(output);
+    document
+        .save_modern(&mut writer)
+        .map_err(|error| PdfError::Io {
+            reason: error.to_string(),
+        })?;
+    let file = writer.into_inner().map_err(|error| error.into_error())?;
+    Ok(file.metadata()?.len())
 }
 
 /// Takes ownership of an open file descriptor handed over from Kotlin.
@@ -98,6 +132,13 @@ pub struct RenderedPage {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+}
+
+/// File format for pages exported as images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ExportFormat {
+    Jpeg,
+    Png,
 }
 
 /// Loads the PDFium library. Call once before opening documents; later calls do nothing.
@@ -183,6 +224,48 @@ impl Document {
             height: bitmap.height() as u32,
             pixels: bitmap.as_raw_bytes(),
         })
+    }
+
+    /// Renders page `index` at `dpi` dots per inch and encodes it as JPEG (quality 90) or PNG.
+    pub fn export_page(
+        &self,
+        index: u32,
+        dpi: u32,
+        format: ExportFormat,
+    ) -> Result<Vec<u8>, PdfError> {
+        let width_points = {
+            let document = self.lock();
+            Self::page(&document, index)?.width().value
+        };
+        let width = (width_points * dpi as f32 / 72.0).round().max(1.0) as u32;
+        let page = self.render_page(index, width)?;
+        let rgb: Vec<u8> = page
+            .pixels
+            .chunks_exact(4)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect();
+        let mut encoded = Vec::new();
+        let result = match format {
+            ExportFormat::Jpeg => {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 90).encode(
+                    &rgb,
+                    page.width,
+                    page.height,
+                    image::ExtendedColorType::Rgb8,
+                )
+            }
+            ExportFormat::Png => image::ImageEncoder::write_image(
+                image::codecs::png::PngEncoder::new(&mut encoded),
+                &rgb,
+                page.width,
+                page.height,
+                image::ExtendedColorType::Rgb8,
+            ),
+        };
+        result.map_err(|error| PdfError::Io {
+            reason: error.to_string(),
+        })?;
+        Ok(encoded)
     }
 
     /// Finds `query` in every page, ignoring case. Returns matches in reading order.

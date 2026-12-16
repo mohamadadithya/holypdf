@@ -69,6 +69,10 @@ pub(crate) fn parallel_map<T: Send, R: Send>(
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        let done = finished.load(Ordering::Relaxed);
+        if reported != Some(done) {
+            progress.on_progress(done as u32, total);
+        }
     });
     if cancelled.into_inner() {
         return Err(PdfError::Cancelled);

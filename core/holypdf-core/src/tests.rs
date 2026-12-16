@@ -779,7 +779,11 @@ fn parallel_work_keeps_order_and_reports_every_step() {
         crate::parallel_map((0..100u64).collect(), 100, recorder.as_ref(), |n| n * n).unwrap();
     assert_eq!(squares, (0..100u64).map(|n| n * n).collect::<Vec<_>>());
     let calls = recorder.calls.lock().unwrap();
-    assert_eq!(calls.first(), Some(&(0, 100)));
+    assert_eq!(
+        calls.last(),
+        Some(&(100, 100)),
+        "the final count is always reported"
+    );
     assert!(
         calls.windows(2).all(|pair| pair[0].0 < pair[1].0),
         "progress only moves forward"

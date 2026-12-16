@@ -34,6 +34,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # Must match ndkVersion in android/app/build.gradle.kts.
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" > /dev/null
       - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:

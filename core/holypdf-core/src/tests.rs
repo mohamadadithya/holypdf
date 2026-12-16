@@ -834,3 +834,68 @@ fn opaque_pngs_are_embedded_without_decoding() {
     let page = document.render_page(1, 50).unwrap();
     assert_eq!(&page.pixels[..3], &[90, 90, 90]);
 }
+
+/// The photo PDF with its image given an ICC-profiled color space of `components` channels.
+fn pdf_with_icc_photo(components: i64) -> Vec<u8> {
+    let (input, _) = pdf_with_photo();
+    let mut doc = lopdf::Document::load_mem(&input).unwrap();
+    // A placeholder profile: the compressor reads only /N.
+    let profile = doc.add_object(Stream::new(dictionary! { "N" => components }, vec![0; 16]));
+    let image_id = *doc
+        .objects
+        .iter()
+        .find(|(_, object)| {
+            object.as_stream().is_ok_and(|s| {
+                s.dict
+                    .get(b"Subtype")
+                    .is_ok_and(|v| v.as_name().is_ok_and(|n| n == b"Image"))
+            })
+        })
+        .unwrap()
+        .0;
+    let image = doc
+        .get_object_mut(image_id)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap();
+    image
+        .dict
+        .set("ColorSpace", vec![Object::from("ICCBased"), profile.into()]);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn compresses_icc_profiled_rgb_images_and_keeps_their_profile() {
+    let input = pdf_with_icc_photo(3);
+    let (result, output) = run_compress(
+        "icc-rgb",
+        &input,
+        CompressLevel::Medium,
+        Recorder::new(None),
+    );
+    let result = result.unwrap();
+    assert!(
+        result.compressed_bytes * 4 < result.original_bytes,
+        "{result:?}"
+    );
+    let image = only_image(&output.bytes());
+    assert_eq!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), 2000);
+    let color_space = image.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+    assert_eq!(color_space[0].as_name().unwrap(), b"ICCBased");
+}
+
+#[test]
+fn leaves_icc_profiled_cmyk_images_alone() {
+    let input = pdf_with_icc_photo(4);
+    let (_, jpeg) = pdf_with_photo();
+    let (result, output) = run_compress(
+        "icc-cmyk",
+        &input,
+        CompressLevel::Medium,
+        Recorder::new(None),
+    );
+    result.unwrap();
+    assert_eq!(only_image(&output.bytes()).content, jpeg);
+}

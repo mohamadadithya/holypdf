@@ -60,11 +60,11 @@ pub fn compress(
     document.prune_objects();
     document.delete_zero_length_streams();
 
-    let images: Vec<(ObjectId, Stream)> = match level.image_settings() {
-        Some(_) => image_ids(&document)
+    let images: Vec<(ObjectId, u32, Stream)> = match level.image_settings() {
+        Some(_) => recolorable_images(&document)
             .into_iter()
-            .filter_map(|id| match document.objects.remove(&id) {
-                Some(Object::Stream(stream)) => Some((id, stream)),
+            .filter_map(|(id, components)| match document.objects.remove(&id) {
+                Some(Object::Stream(stream)) => Some((id, components, stream)),
                 _ => None,
             })
             .collect(),
@@ -73,10 +73,15 @@ pub fn compress(
     // One step per image, plus one for writing the file.
     let total = images.len() as u32 + 1;
     if let Some((quality, max_side)) = level.image_settings() {
-        let recompressed = parallel_map(images, total, progress.as_ref(), |(id, mut stream)| {
-            recompress_image(&mut stream, quality, max_side);
-            (id, stream)
-        })?;
+        let recompressed = parallel_map(
+            images,
+            total,
+            progress.as_ref(),
+            |(id, components, mut stream)| {
+                recompress_image(&mut stream, components, quality, max_side);
+                (id, stream)
+            },
+        )?;
         for (id, stream) in recompressed {
             document.objects.insert(id, Object::Stream(stream));
         }
@@ -95,22 +100,28 @@ pub fn compress(
     })
 }
 
-fn image_ids(document: &Document) -> Vec<ObjectId> {
+/// Images whose color space a JPEG can carry, with their number of color components.
+fn recolorable_images(document: &Document) -> Vec<(ObjectId, u32)> {
     document
         .objects
         .iter()
-        .filter(|(_, object)| match object {
-            Object::Stream(stream) => is_name(&stream.dict, b"Subtype", b"Image"),
-            _ => false,
+        .filter_map(|(id, object)| {
+            let dict = &object.as_stream().ok()?.dict;
+            if !is_name(dict, b"Subtype", b"Image") {
+                return None;
+            }
+            Some((
+                *id,
+                color_components(document, dict.get(b"ColorSpace").ok()?)?,
+            ))
         })
-        .map(|(id, _)| *id)
         .collect()
 }
 
 /// Replaces the image with a smaller JPEG when that is safe and actually smaller.
 /// Images it cannot handle exactly (masks, custom decode arrays, unusual color spaces) stay as they are.
-fn recompress_image(stream: &mut Stream, quality: u8, max_side: u32) {
-    let Some(image) = decode_image(stream) else {
+fn recompress_image(stream: &mut Stream, components: u32, quality: u8, max_side: u32) {
+    let Some(image) = decode_image(stream, components) else {
         return;
     };
     let resized = if image.width().max(image.height()) > max_side {
@@ -138,7 +149,7 @@ fn recompress_image(stream: &mut Stream, quality: u8, max_side: u32) {
     stream.allows_compression = false;
 }
 
-fn decode_image(stream: &Stream) -> Option<DynamicImage> {
+fn decode_image(stream: &Stream, components: u32) -> Option<DynamicImage> {
     let dict = &stream.dict;
     let unsafe_to_change = [b"ImageMask".as_slice(), b"Mask", b"Decode", b"SMaskInData"];
     if unsafe_to_change.iter().any(|key| dict.has(key)) {
@@ -157,7 +168,6 @@ fn decode_image(stream: &Stream) -> Option<DynamicImage> {
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
         return None;
     }
-    let components = color_components(dict)?;
     let filters = stream.filters().unwrap_or_default();
 
     let image = match filters.as_slice() {
@@ -184,12 +194,22 @@ fn decode_image(stream: &Stream) -> Option<DynamicImage> {
     Some(image)
 }
 
-/// 1 for gray, 3 for RGB; `None` for color spaces a JPEG cannot carry as-is.
-fn color_components(dict: &Dictionary) -> Option<u32> {
-    match dict.get(b"ColorSpace").ok()? {
+/// 1 for gray, 3 for RGB, including ICC-profiled gray and RGB; `None` for color spaces a
+/// JPEG cannot carry as-is, such as CMYK, indexed or separation. The image keeps its color
+/// space, so an ICC profile still applies to the new JPEG's pixels.
+fn color_components(document: &Document, color_space: &Object) -> Option<u32> {
+    match document.dereference(color_space).ok()?.1 {
         Object::Name(name) if name == b"DeviceGray" => Some(1),
         Object::Name(name) if name == b"DeviceRGB" => Some(3),
-        // shortcut: ICCBased images are skipped; resolve the profile's /N to include them if PDFs from scanners stay large.
+        Object::Array(array) if matches!(array.as_slice(), [Object::Name(kind), _] if kind == b"ICCBased") =>
+        {
+            let profile = document.dereference(&array[1]).ok()?.1.as_stream().ok()?;
+            match profile.dict.get(b"N").and_then(Object::as_i64).ok()? {
+                1 => Some(1),
+                3 => Some(3),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

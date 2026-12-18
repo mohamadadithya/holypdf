@@ -244,8 +244,14 @@ fn run(tool: &str, dir: &Path) {
         "scan-open" => ScanPhoto::open(read(&dir.join("photo-00.jpg"))).map(|photo| {
             photo.find_page();
         }),
-        "scan-color" => scan_to_pdf(scans(), ScanLook::Color, write(&out), progress()),
-        "scan-bw" => scan_to_pdf(scans(), ScanLook::BlackWhite, write(&out), progress()),
+        "scan-color" => scan_to_pdf(scans(), ScanLook::Color, false, write(&out), progress()),
+        "scan-bw" => scan_to_pdf(
+            scans(),
+            ScanLook::BlackWhite,
+            false,
+            write(&out),
+            progress(),
+        ),
         "export" => Document::open(read(&photos), None).and_then(|document| {
             (0..10).try_for_each(|index| {
                 document

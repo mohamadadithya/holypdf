@@ -27,13 +27,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,6 +60,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
@@ -87,6 +93,7 @@ private const val PREVIEW_QUALITY = 90
 private const val SAVED_PAGES = "pages"
 private const val SAVED_CAPTURE = "capture"
 private const val SAVED_LOOK = "look"
+private const val SAVED_WITHOUT_FINGERS = "withoutFingers"
 
 private val WHOLE_PHOTO = Corners(Corner(0f, 0f), Corner(1f, 0f), Corner(1f, 1f), Corner(0f, 1f))
 
@@ -128,6 +135,10 @@ class ScanViewModel(application: Application, private val savedState: SavedState
 
     val pages = mutableStateListOf<ScannedPage>()
     var look by mutableStateOf(savedState.get<String>(SAVED_LOOK)?.let(ScanLook::valueOf) ?: ScanLook.COLOR)
+        private set
+
+    /** Whether fingers at the edges are painted over. Off at first, because it can take print with it. */
+    var withoutFingers by mutableStateOf(savedState.get<Boolean>(SAVED_WITHOUT_FINGERS) ?: false)
         private set
 
     /** The photo whose corners are being adjusted. */
@@ -223,9 +234,11 @@ class ScanViewModel(application: Application, private val savedState: SavedState
         edit { pages += ScannedPage(photo, corners ?: WHOLE_PHOTO, rotation = 0, edgesFound = corners != null) }
     }
 
-    suspend fun thumbnail(page: ScannedPage, look: ScanLook): Bitmap? = withContext(imageDispatcher) {
+    suspend fun thumbnail(page: ScannedPage, look: ScanLook, withoutFingers: Boolean): Bitmap? = withContext(imageDispatcher) {
         try {
-            ScanPhoto.open(context.readFd(page.preview.toUri())).use { it.render(page.corners, page.rotation, look, THUMBNAIL_SIDE.toUInt()).toBitmap() }
+            ScanPhoto.open(context.readFd(page.preview.toUri())).use {
+                it.render(page.corners, page.rotation, look, withoutFingers, THUMBNAIL_SIDE.toUInt()).toBitmap()
+            }
         } catch (gone: FileNotFoundException) {
             null // The page was removed while this was waiting its turn.
         }
@@ -252,6 +265,11 @@ class ScanViewModel(application: Application, private val savedState: SavedState
         savedState[SAVED_LOOK] = look.name
     }
 
+    fun removeFingers(remove: Boolean) = edit {
+        withoutFingers = remove
+        savedState[SAVED_WITHOUT_FINGERS] = remove
+    }
+
     private fun edit(change: () -> Unit) {
         change()
         savedState[SAVED_PAGES] = ArrayList(pages.map(ScannedPage::encode))
@@ -261,10 +279,11 @@ class ScanViewModel(application: Application, private val savedState: SavedState
     fun start() {
         val scanned = pages.toList()
         val look = look
+        val withoutFingers = withoutFingers
         val output = OutputFile(context, "scan-${LocalDate.now()}.pdf")
         task.run(output) {
             val inputs = scanned.map { ScanPage(context.readFd(it.photo.toUri()), it.corners, it.rotation) }
-            scanToPdf(inputs, look, output.writeFd(), task.progress)
+            scanToPdf(inputs, look, withoutFingers, output.writeFd(), task.progress)
             TaskState.Done(output, "Made a PDF with ${scanned.size} pages.")
         }
     }
@@ -351,6 +370,7 @@ private fun ScannedPages(viewModel: ScanViewModel, onTakePhoto: () -> Unit, onAd
         if (viewModel.pages.isEmpty()) return@ToolScaffold
 
         Choice("Look", ScanLook.entries, viewModel.look, idle, ::label, ::detail, viewModel::choose)
+        RemoveFingers(viewModel.withoutFingers, idle, viewModel::removeFingers)
         TaskStatus(viewModel.task, onOpenFile)
     }
 
@@ -378,13 +398,39 @@ private fun detail(look: ScanLook) = when (look) {
     ScanLook.ORIGINAL -> "As photographed"
 }
 
+@Composable
+private fun RemoveFingers(checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Section("Clean up") {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Remove fingers", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Covers fingers at the edges with paper. Check the pages: skin-colored print there can go too.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScannedPageRow(viewModel: ScanViewModel, page: ScannedPage, index: Int, enabled: Boolean) {
     val number = index + 1
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     // The previous picture stays until the new one is ready.
-    LaunchedEffect(page, viewModel.look) { viewModel.thumbnail(page, viewModel.look)?.let { bitmap = it } }
+    LaunchedEffect(page, viewModel.look, viewModel.withoutFingers) {
+        viewModel.thumbnail(page, viewModel.look, viewModel.withoutFingers)?.let { bitmap = it }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             contentAlignment = Alignment.Center,
@@ -399,10 +445,15 @@ private fun ScannedPageRow(viewModel: ScanViewModel, page: ScannedPage, index: I
         Column(Modifier.weight(1f)) {
             Text("Page $number")
             if (!page.edgesFound) Text("No edges found. Set the corners yourself.", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(
+                onClick = { viewModel.adjusting = page.photo },
+                enabled = enabled,
+                modifier = Modifier.semantics { contentDescription = "Adjust corners of page $number" },
+            ) {
+                Icon(painterResource(R.drawable.ic_crop), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                Text("Adjust corners", modifier = Modifier.padding(start = ButtonDefaults.IconSpacing))
+            }
             FlowRow {
-                IconButton(onClick = { viewModel.adjusting = page.photo }, enabled = enabled) {
-                    Icon(painterResource(R.drawable.ic_crop), contentDescription = "Adjust corners of page $number")
-                }
                 IconButton(onClick = { viewModel.rotate(index) }, enabled = enabled) {
                     Icon(painterResource(R.drawable.ic_rotate_right), contentDescription = "Turn page $number right")
                 }
@@ -431,7 +482,7 @@ private fun AdjustCorners(viewModel: ScanViewModel, page: ScannedPage, onClose: 
     BackHandler(onBack = onClose)
 
     ToolScaffold("Adjust corners", onClose, scrollable = false) {
-        Text(if (valid) "Drag the dots to the corners of the page." else "These corners do not form a page.")
+        Text(if (valid) "Drag the dots to the corners of the page. Bent sides are straightened for you." else "These corners do not form a page.")
         Box(contentAlignment = Alignment.Center, modifier = Modifier.weight(1f).fillMaxWidth()) {
             bitmap?.let { photo ->
                 // Keeps the dots clear of the screen edge, where a drag would mean "go back".

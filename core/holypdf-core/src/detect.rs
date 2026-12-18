@@ -20,6 +20,15 @@ const MIN_SIDE_SUPPORT: f32 = 0.35;
 const MIN_OUTLINE_SUPPORT: f32 = 0.6;
 /// Difference in gray levels between the page and what is behind it.
 const MIN_CONTRAST: f32 = 5.0;
+/// Bent sides are traced on a copy of the photo this long.
+const TRACE_SIDE: u32 = 720;
+/// A side is bent only if the bent line follows at least this share of it, and that much more of
+/// it than the straight line does.
+const MIN_BENT_SUPPORT: f32 = 0.5;
+const MIN_BENT_GAIN: f32 = 0.12;
+/// How far a bent side may lie from the straight one, as a share of its length.
+const MAX_SWING: f32 = 0.12;
+const BEND_STEPS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Point {
@@ -30,6 +39,13 @@ pub(crate) struct Point {
 impl Point {
     pub(crate) fn distance(self, other: Point) -> f32 {
         (self.x - other.x).hypot(self.y - other.y)
+    }
+
+    fn scaled(self, scale: f32) -> Self {
+        Self {
+            x: self.x * scale,
+            y: self.y * scale,
+        }
     }
 }
 
@@ -54,6 +70,12 @@ impl Line {
             sin,
             rho,
         }
+    }
+
+    fn through(from: Point, to: Point) -> Self {
+        let angle = (to.x - from.x).atan2(from.y - to.y);
+        let (sin, cos) = angle.sin_cos();
+        Self::new(angle, from.x * cos + from.y * sin)
     }
 
     fn intersection(self, other: Line) -> Option<Point> {
@@ -90,7 +112,277 @@ pub(crate) fn find_page(photo: &RgbImage) -> Option<Quad> {
         x: (corner.x + 0.5) * x_scale,
         y: (corner.y + 0.5) * y_scale,
     });
-    Some(refine(photo, rough, 2.5 * x_scale.max(y_scale)))
+    let straight = refine(photo, rough, 2.5 * x_scale.max(y_scale));
+    Some(corners_of_bent_page(photo, straight))
+}
+
+/// How far a side of the page swings from the straight line between its corners, towards the
+/// inside, at even steps along it. Shares of the side's length. Paper held in a hand bends.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bend([f32; BEND_STEPS + 1]);
+
+impl Bend {
+    const NONE: Self = Self([0.0; BEND_STEPS + 1]);
+
+    /// The swing at `t`, from 0 at the start of the side to 1 at its end.
+    pub(crate) fn at(&self, t: f32) -> f32 {
+        let at = t.clamp(0.0, 1.0) * BEND_STEPS as f32;
+        let step = (at as usize).min(BEND_STEPS - 1);
+        self.0[step] + (self.0[step + 1] - self.0[step]) * (at - step as f32)
+    }
+}
+
+/// The bend of each side of the page at `quad`, starting with the one after the first corner.
+/// Sides without a clear bent edge count as straight.
+pub(crate) fn bends(photo: &RgbImage, quad: &Quad) -> [Bend; 4] {
+    let (edges, scale) = trace_edges(photo);
+    let quad = quad.map(|corner| corner.scaled(scale));
+    let (width, height) = (edges.width as f32, edges.height as f32);
+    // Behind a side on the rim of the photo nothing shows, so its edge cannot be seen either.
+    let on_rim = |from: Point, to: Point| {
+        let rim = 0.01 * width.max(height);
+        let both = |near: fn(Point, f32, f32) -> f32| {
+            near(from, width, height) < rim && near(to, width, height) < rim
+        };
+        both(|point, _, _| point.x)
+            || both(|point, _, _| point.y)
+            || both(|point, width, _| width - point.x)
+            || both(|point, _, height| height - point.y)
+    };
+    std::array::from_fn(|side| {
+        let (from, to) = (quad[side], quad[(side + 1) % 4]);
+        if on_rim(from, to) {
+            return Bend::NONE;
+        }
+        Band::new(&edges, from, to)
+            .trace(false)
+            .map_or(Bend::NONE, |trace| trace.bend())
+    })
+}
+
+/// The edges of a reduced copy of `photo`, and the scale of that copy.
+fn trace_edges(photo: &RgbImage) -> (Edges, f32) {
+    let scale = (TRACE_SIDE as f32 / photo.width().max(photo.height()) as f32).min(1.0);
+    let side = |length: u32| ((length as f32 * scale).round() as u32).max(3);
+    let small = image::imageops::thumbnail(photo, side(photo.width()), side(photo.height()));
+    (Edges::new(&image::imageops::blur(&small, 1.0)), scale)
+}
+
+/// Straight lines through bent sides miss the corners. This moves the corners of `quad` to where
+/// the bent sides meet, and leaves a page with straight sides as it is.
+fn corners_of_bent_page(photo: &RgbImage, quad: Quad) -> Quad {
+    let (edges, scale) = trace_edges(photo);
+    let mut corners = quad.map(|corner| corner.scaled(scale));
+    let mut any_bent = false;
+    // Each round starts nearer to the corners, so it sees more of every side.
+    for _ in 0..3 {
+        let lines: [(Line, Line); 4] = std::array::from_fn(|side| {
+            let (from, to) = (corners[side], corners[(side + 1) % 4]);
+            let Some(trace) = Band::new(&edges, from, to).trace(true) else {
+                let straight = Line::through(from, to);
+                return (straight, straight);
+            };
+            any_bent = true;
+            trace.end_lines(from, to)
+        });
+        let moved: Quad = std::array::from_fn(|corner| {
+            let (_, before) = lines[(corner + 3) % 4];
+            let (after, _) = lines[corner];
+            before.intersection(after).unwrap_or(corners[corner])
+        });
+        let limit = 0.2 * area(&corners).sqrt();
+        if !is_convex(&moved) || (0..4).any(|i| moved[i].distance(corners[i]) > limit) {
+            return quad;
+        }
+        corners = moved;
+    }
+    if !any_bent {
+        return quad;
+    }
+    corners.map(|corner| {
+        let corner = corner.scaled(1.0 / scale);
+        Point {
+            x: corner.x.clamp(0.0, photo.width() as f32),
+            y: corner.y.clamp(0.0, photo.height() as f32),
+        }
+    })
+}
+
+/// The edges near a straight line: for points at even steps along it, how strong the edge is at
+/// each distance from it, from `-reach` to `reach` pixels.
+struct Band {
+    length: f32,
+    reach: usize,
+    rows: Vec<Vec<f32>>,
+}
+
+impl Band {
+    fn new(edges: &Edges, from: Point, to: Point) -> Self {
+        let length = from.distance(to).max(1.0);
+        let (nx, ny) = ((from.y - to.y) / length, (to.x - from.x) / length);
+        let across = ny.atan2(nx).rem_euclid(PI);
+        let reach = (length * MAX_SWING).ceil() as usize;
+        let rows = (0..=BEND_STEPS)
+            .map(|step| {
+                let t = step as f32 / BEND_STEPS as f32;
+                let (x, y) = (from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+                (0..=2 * reach)
+                    .map(|at| {
+                        let offset = at as f32 - reach as f32;
+                        edges.strength_at(x + nx * offset, y + ny * offset, across, 0.5)
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            length,
+            reach,
+            rows,
+        }
+    }
+
+    /// The path along the side that follows the edges best without swinging about, or `None` if
+    /// the straight line does about as well. It starts and ends on the corners unless `free_ends`.
+    fn trace(&self, free_ends: bool) -> Option<Trace> {
+        /// What moving one pixel sideways costs, where a full edge at one step earns 1.
+        const SWING_COST: f32 = 0.03;
+        let width = 2 * self.reach + 1;
+        // A quarter of the distance between two steps. Paper bends gently; only printed lines and
+        // things on the desk turn off sharply.
+        let max_move = (self.length / BEND_STEPS as f32 / 4.0).ceil() as usize;
+        let start = |at: usize| {
+            if free_ends || at == self.reach {
+                0.0
+            } else {
+                f32::MIN
+            }
+        };
+        let mut scores: Vec<f32> = (0..width).map(start).collect();
+        let mut origins = Vec::with_capacity(BEND_STEPS);
+        for row in &self.rows[1..] {
+            let origin: Vec<usize> = (0..width)
+                .map(|at| {
+                    let cost = |from: usize| scores[from] - SWING_COST * from.abs_diff(at) as f32;
+                    let near = at.saturating_sub(max_move)..(at + max_move + 1).min(width);
+                    // Of equally good ones the nearest, so the path stays put without edges.
+                    near.max_by(|&a, &b| {
+                        let nearest = b.abs_diff(at).cmp(&a.abs_diff(at));
+                        cost(a).total_cmp(&cost(b)).then(nearest)
+                    })
+                    .unwrap_or(at)
+                })
+                .collect();
+            scores = (0..width)
+                .map(|at| {
+                    let from = origin[at];
+                    scores[from] - SWING_COST * from.abs_diff(at) as f32 + row[at]
+                })
+                .collect();
+            origins.push(origin);
+        }
+        let mut at = if free_ends {
+            (0..width).max_by(|&a, &b| scores[a].total_cmp(&scores[b]))?
+        } else {
+            self.reach
+        };
+        let mut path = vec![at];
+        for origin in origins.iter().rev() {
+            at = origin[at];
+            path.push(at);
+        }
+        path.reverse();
+
+        // An edge right next to the straight line counts for it too.
+        let on_line: f32 = self
+            .rows
+            .iter()
+            .map(|row| {
+                row[self.reach - 1..=self.reach + 1]
+                    .iter()
+                    .copied()
+                    .fold(0.0, f32::max)
+            })
+            .sum();
+        let on_path: f32 = self.rows.iter().zip(&path).map(|(row, &at)| row[at]).sum();
+        let steps = self.rows.len() as f32;
+        if on_path < MIN_BENT_SUPPORT * steps || on_path - on_line < MIN_BENT_GAIN * steps {
+            return None;
+        }
+        // A path that runs beside the straight line is the edge of a printed header or frame.
+        let middle = &path[BEND_STEPS / 4..=BEND_STEPS * 3 / 4];
+        let offsets = middle.iter().map(|&at| at as f32 - self.reach as f32);
+        let lowest = offsets.clone().fold(f32::MAX, f32::min);
+        let highest = offsets.fold(f32::MIN, f32::max);
+        if highest - lowest < 0.15 * highest.abs().max(lowest.abs()) {
+            return None;
+        }
+        let hits = path
+            .iter()
+            .enumerate()
+            .filter(|&(step, &at)| self.rows[step][at] > 0.0)
+            .map(|(step, &at)| {
+                let offset = (at as f32 - self.reach as f32) / self.length;
+                (step as f32 / BEND_STEPS as f32, offset)
+            })
+            .collect();
+        Some(Trace { hits })
+    }
+}
+
+/// Where a bent side was seen, as (position along the straight line, offset towards the inside),
+/// both as shares of that line's length.
+struct Trace {
+    hits: Vec<(f32, f32)>,
+}
+
+impl Trace {
+    /// The bend through the hits, with hidden parts filled in straight and pixel steps smoothed.
+    fn bend(&self) -> Bend {
+        const SMOOTH: usize = 3;
+        let inner = self
+            .hits
+            .iter()
+            .copied()
+            .filter(|&(t, _)| t > 0.0 && t < 1.0);
+        let points: Vec<(f32, f32)> = std::iter::once((0.0, 0.0))
+            .chain(inner)
+            .chain(std::iter::once((1.0, 0.0)))
+            .collect();
+        let offsets: Vec<f32> = (0..=BEND_STEPS)
+            .map(|step| {
+                let t = step as f32 / BEND_STEPS as f32;
+                let next = points.partition_point(|point| point.0 < t).max(1);
+                let ((t0, from), (t1, to)) = (points[next - 1], points[next]);
+                from + (to - from) * (t - t0) / (t1 - t0)
+            })
+            .collect();
+        Bend(std::array::from_fn(|step| {
+            // The window shrinks towards the corners, which stay where they are.
+            let reach = SMOOTH.min(step).min(BEND_STEPS - step);
+            let near = &offsets[step - reach..=step + reach];
+            near.iter().sum::<f32>() / near.len() as f32
+        }))
+    }
+
+    /// The straight lines that continue the side beyond its start and its end.
+    fn end_lines(&self, from: Point, to: Point) -> (Line, Line) {
+        let count = (self.hits.len() / 4).max(2);
+        let line = |hits: &[(f32, f32)]| {
+            let (start, slope) = fit_line(hits).unwrap_or_default();
+            let point = |t: f32| {
+                let (dx, dy, offset) = (to.x - from.x, to.y - from.y, start + slope * t);
+                Point {
+                    x: from.x + dx * t - dy * offset,
+                    y: from.y + dy * t + dx * offset,
+                }
+            };
+            Line::through(point(0.0), point(1.0))
+        };
+        (
+            line(&self.hits[..count]),
+            line(&self.hits[self.hits.len() - count..]),
+        )
+    }
 }
 
 /// Thin edges of an image: how strong each pixel's edge is (0 for none, up to 1) and the
@@ -221,6 +513,20 @@ impl Edges {
         lines
     }
 
+    /// How strong the edge at a point is, if its direction is within `tolerance` of `across`.
+    fn strength_at(&self, x: f32, y: f32, across: f32, tolerance: f32) -> f32 {
+        let (x, y) = (x.round(), y.round());
+        if x < 0.0 || y < 0.0 || x >= self.width as f32 || y >= self.height as f32 {
+            return 0.0;
+        }
+        let index = y as usize * self.width + x as usize;
+        if angle_between(self.angle[index], across) < tolerance {
+            self.strength[index]
+        } else {
+            0.0
+        }
+    }
+
     /// Share of the segment from `from` to `to` that runs along an edge.
     fn support(&self, from: Point, to: Point) -> f32 {
         let length = from.distance(to);
@@ -231,14 +537,9 @@ impl Edges {
             .filter(|&sample| {
                 let t = (sample as f32 + 0.5) / samples as f32;
                 let (x, y) = (from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
-                [0.0f32, 1.0, -1.0, 2.0, -2.0].iter().any(|&step| {
-                    let (px, py) = ((x + nx * step).round(), (y + ny * step).round());
-                    if px < 0.0 || py < 0.0 || px >= self.width as f32 || py >= self.height as f32 {
-                        return false;
-                    }
-                    let index = py as usize * self.width + px as usize;
-                    self.strength[index] > 0.0 && angle_between(self.angle[index], across) < 0.3
-                })
+                [0.0f32, 1.0, -1.0, 2.0, -2.0]
+                    .iter()
+                    .any(|&step| self.strength_at(x + nx * step, y + ny * step, across, 0.3) > 0.0)
             })
             .count();
         hits as f32 / samples as f32
@@ -478,9 +779,7 @@ fn refine_side(photo: &RgbImage, from: Point, to: Point, reach: f32) -> Option<L
         x: to.x + nx * (fit.0 + fit.1),
         y: to.y + ny * (fit.0 + fit.1),
     };
-    let angle = (end.x - start.x).atan2(start.y - end.y);
-    let (sin, cos) = angle.sin_cos();
-    Some(Line::new(angle, start.x * cos + start.y * sin))
+    Some(Line::through(start, end))
 }
 
 /// Least squares `offset = intercept + slope * t`.

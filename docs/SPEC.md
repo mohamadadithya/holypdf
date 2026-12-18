@@ -21,7 +21,7 @@ HolyPDF is an offline Android app for viewing and processing PDF files. Every op
 | Page editor | 4 | Rotate, delete, and reorder pages from a thumbnail grid |
 | Images to PDF | 4 | One page per image, in an order the user picks |
 | PDF to images | 4 | Export pages as JPEG or PNG |
-| Scan | 4 | Turn photos of paper into a PDF: find the page, straighten it, and clean it up in color, gray, or black and white |
+| Scan | 4 | Turn photos of paper into a PDF: find the page, straighten it, clean it up in color, gray, or black and white, and paint over fingers |
 | Protect | 4 | Add a password |
 | Unlock | 4 | Remove a password, which requires knowing it |
 
@@ -122,8 +122,8 @@ The menu (⋮) offers "Go to page" and "Open with tool", which sends the current
 | [<] Scan                       |
 +--------------------------------+
 | +----+  Page 1                 |
-| |    |  [crop][turn][^][v][x]  |
-| +----+                         |
+| |    |  [ Adjust corners ]     |
+| +----+  [turn][^][v][x]        |
 | [     Take next photo     ]    |
 | [       Add photos        ]    |
 |                                |
@@ -132,6 +132,9 @@ The menu (⋮) offers "Go to page" and "Open with tool", which sends the current
 | ( ) Gray                       |
 | ( ) Black and white            |
 | ( ) Original                   |
+|                                |
+| Clean up                       |
+| Remove fingers            ( o) |
 |                                |
 | [        Make PDF         ]    |
 +--------------------------------+
@@ -149,7 +152,7 @@ The menu (⋮) offers "Go to page" and "Open with tool", which sends the current
 +--------------------------------+
 ```
 
-Each photo joins the list with its page already cut out. When no page stands out, the list says so and the whole photo is used until the user sets the corners. Leaving with pages that are not in a saved PDF asks first.
+Each photo joins the list with its page already cut out. When no page stands out, the list says so and the whole photo is used until the user sets the corners. Sides of bent paper are followed and come out straight; the user only sets the corners. "Remove fingers" is off at first: it paints paper over fingers that reach in from the edge, and the pages in the list show the result. Text under a finger is lost, and skin-colored print at the edge can go too. Leaving with pages that are not in a saved PDF asks first.
 
 ## Out of Scope
 

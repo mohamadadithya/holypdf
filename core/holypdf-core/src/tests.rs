@@ -1075,7 +1075,7 @@ fn scan_cuts_out_and_turns_the_page() {
     );
     let render = |rotation| {
         photo
-            .render(corners(sheet), rotation, ScanLook::Original, 400)
+            .render(corners(sheet), rotation, ScanLook::Original, false, 400)
             .unwrap()
     };
     let upright = render(0);
@@ -1123,13 +1123,236 @@ fn scan_undoes_the_camera_angle() {
             photo_of_sheet(sheet, |_, _| [250; 3], |_, _| [40; 3]),
         );
         let page = photo
-            .render(corners(sheet), 0, ScanLook::Original, 1000)
+            .render(corners(sheet), 0, ScanLook::Original, false, 1000)
             .unwrap();
         let ratio = page.height as f32 / page.width as f32;
         assert!(
             (ratio - 297.0 / 210.0).abs() < 0.02,
             "ratio {ratio} at tilt {tilt}, turn {turn}"
         );
+    }
+}
+
+#[test]
+fn scan_flattens_bent_paper() {
+    // Held in a hand: the left and right sides swing 50 pixels to the right halfway down, and so
+    // does a line printed down the middle. A thumb covers part of the left side.
+    let swing = |y: u32| 50.0 * (std::f32::consts::PI * (y as f32 - 200.0) / 1200.0).sin();
+    let image = image::RgbImage::from_fn(1200, 1600, |x, y| {
+        let flat = x as f32 - swing(y);
+        let on_page = (200..1400).contains(&y) && (200.0..1000.0).contains(&flat);
+        let thumb = (x as f32 - 180.0).hypot(y as f32 - 900.0) < 100.0;
+        image::Rgb(match () {
+            () if thumb => [190, 130, 110],
+            () if !on_page => [60, 50, 40],
+            () if (flat - 600.0).abs() < 8.0 => [20; 3],
+            () => [235; 3],
+        })
+    });
+    let photo = open_photo("bent.png", image);
+    let found = photo.find_page().expect("the sheet stands out");
+    let sheet = [
+        (200.0, 200.0),
+        (1000.0, 200.0),
+        (1000.0, 1400.0),
+        (200.0, 1400.0),
+    ];
+    let found_corners = [
+        found.top_left,
+        found.top_right,
+        found.bottom_right,
+        found.bottom_left,
+    ];
+    for (corner, (x, y)) in found_corners.iter().zip(sheet) {
+        assert!(
+            (corner.x - x / 1200.0).abs() < 0.015 && (corner.y - y / 1600.0).abs() < 0.015,
+            "{corner:?} is not at {x}, {y}"
+        );
+    }
+    let page = photo
+        .render(found, 0, ScanLook::Original, false, 1200)
+        .unwrap();
+    for y in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        assert!(color_at(&page, 0.5, y)[0] < 100, "the line is bent at {y}");
+        assert!(color_at(&page, 0.985, y)[0] > 200, "the desk shows at {y}");
+    }
+    assert!(color_at(&page, 0.015, 0.3)[0] > 200);
+}
+
+#[test]
+fn scan_does_not_bend_pages_towards_their_text() {
+    // Paper on a desk of the same color: only its text shows, close to the corners the user set.
+    let sheet = [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)];
+    let text = |x: u32, y: u32| {
+        let ink = y % 40 < 20 && x % 24 < 12 && (192..1000).contains(&x);
+        if ink { [30; 3] } else { [235; 3] }
+    };
+    let photo = open_photo("pale.png", photo_of_sheet(sheet, text, |_, _| [235; 3]));
+    let page = photo
+        .render(corners(sheet), 0, ScanLook::Original, false, 1600)
+        .unwrap();
+    // The margin is 72 of the sheet's 960 pixels wide.
+    for row in 0..page.height {
+        let y = (row as f32 + 0.5) / page.height as f32;
+        assert!(
+            color_at(&page, 0.06, y)[0] > 200,
+            "the margin is gone at {y}"
+        );
+    }
+}
+
+#[test]
+fn scan_does_not_bend_pages_towards_their_header() {
+    // The photo shows nothing but the page, so its header is the only edge near the top.
+    let image = image::RgbImage::from_fn(1200, 1600, |_, y| {
+        image::Rgb(if y < 100 { [60, 90, 160] } else { [235; 3] })
+    });
+    let page = open_photo("header.png", image)
+        .render(corners(WHOLE_PHOTO), 0, ScanLook::Original, false, 1600)
+        .unwrap();
+    for x in [0.02, 0.25, 0.5, 0.75, 0.98] {
+        assert_eq!(color_at(&page, x, 0.03), [60, 90, 160]);
+        assert_eq!(color_at(&page, x, 0.09), [235; 3], "the header sags at {x}");
+    }
+}
+
+/// A 600x800 page with lines of text and a thumb on each long side, of the given skin color.
+/// Coordinates are twice that size. The left thumb has a nail as pale as paper. `light` is the color of the lamp.
+fn page_with_thumbs(skin: [f32; 3], light: [f32; 3]) -> image::RgbImage {
+    image::RgbImage::from_fn(600, 800, |x, y| {
+        let (x, y) = (2 * x, 2 * y);
+        let (fx, fy) = (x as f32, y as f32);
+        // How far a point is from the line down the middle of a thumb that ends at `tip`.
+        let left = (fx - fx.min(60.0)).hypot(fy - 700.0);
+        let right = (fx - fx.max(1150.0)).hypot(fy - 1100.0);
+        let nail = (fx - 70.0).hypot(fy - 700.0) < 22.0;
+        let text = y % 40 < 10 && x % 30 < 18 && (180..1020).contains(&x);
+        let distance = left.min(right);
+        let color = if nail {
+            [225.0, 205.0, 200.0]
+        } else if distance < 60.0 {
+            // Round, so darker towards its outline.
+            skin.map(|level| level * (1.0 - 0.4 * (distance / 60.0).powi(4)))
+        } else if text {
+            [35.0; 3]
+        } else {
+            [228.0, 226.0, 220.0]
+        };
+        image::Rgb(std::array::from_fn(|i| (color[i] * light[i]) as u8))
+    })
+}
+
+#[test]
+fn scan_paints_paper_over_fingers() {
+    let skins = [
+        [236.0, 200.0, 180.0],
+        [190.0, 138.0, 105.0],
+        [141.0, 95.0, 68.0],
+        [62.0, 44.0, 35.0],
+    ];
+    for skin in skins {
+        for light in [[1.0, 1.0, 1.0], [0.9, 0.75, 0.5]] {
+            let photo = open_photo("thumbs.png", page_with_thumbs(skin, light));
+            let render = |look, without_fingers| {
+                photo
+                    .render(corners(WHOLE_PHOTO), 0, look, without_fingers, 1600)
+                    .unwrap()
+            };
+            let before = render(ScanLook::Original, false);
+            let after = render(ScanLook::Original, true);
+            let paper = color_at(&before, 0.5, 35.0 / 1600.0);
+            for (x, y) in [(5, 700), (70, 700), (100, 730), (1195, 1100), (1110, 1100)] {
+                let color = color_at(&after, x as f32 / 1200.0, y as f32 / 1600.0);
+                assert!(
+                    color.iter().zip(paper).all(|(a, b)| a.abs_diff(b) < 12),
+                    "{color:?} instead of {paper:?} at {x}, {y} for {skin:?} in {light:?}"
+                );
+            }
+            // Nothing else changes, least of all the text.
+            for y in 0..before.height {
+                for x in before.width * 4 / 25..before.width * 22 / 25 {
+                    let at = ((y * before.width + x) * 4) as usize;
+                    assert_eq!(before.pixels[at..at + 4], after.pixels[at..at + 4]);
+                }
+            }
+            let clean = render(ScanLook::BlackWhite, true);
+            for y in 600..1200 {
+                assert_eq!(color_at(&clean, 0.02, y as f32 / 1600.0), [255; 3]);
+            }
+        }
+    }
+}
+
+#[test]
+fn scan_keeps_what_is_not_a_finger() {
+    type Print = fn(u32, u32) -> Option<[u8; 3]>;
+    let prints: [(&str, Print); 7] = [
+        ("nothing", |_, _| None),
+        ("a header", |_, y| (y < 110).then_some([190, 138, 105])),
+        ("a band", |_, y| {
+            (60..110).contains(&y).then_some([190, 138, 105])
+        }),
+        ("a side bar", |x, _| (x < 90).then_some([190, 138, 105])),
+        ("a sliver of the desk", |x, y| {
+            (x < 12 && y < 1000).then_some([140, 95, 60])
+        }),
+        ("a red corner", |x, y| {
+            (x + y < 260).then_some([200, 25, 30])
+        }),
+        ("a picture inside", |x, y| {
+            ((400..700).contains(&x) && (500..900).contains(&y)).then_some([190, 138, 105])
+        }),
+    ];
+    for (name, print) in prints {
+        // On white and on brown paper.
+        for paper in [[235; 3], [196, 160, 118]] {
+            let image = image::RgbImage::from_fn(600, 800, |x, y| {
+                let (x, y) = (2 * x, 2 * y);
+                let text = y % 40 < 10 && x % 30 < 18 && (180..1020).contains(&x);
+                let plain = if text { [35; 3] } else { paper };
+                image::Rgb(print(x, y).unwrap_or(plain))
+            });
+            let photo = open_photo("prints.png", image);
+            let render = |without_fingers| {
+                photo
+                    .render(
+                        corners(WHOLE_PHOTO),
+                        0,
+                        ScanLook::Original,
+                        without_fingers,
+                        1600,
+                    )
+                    .unwrap()
+                    .pixels
+            };
+            assert!(render(false) == render(true), "{name} on {paper:?} changed");
+        }
+    }
+}
+
+#[test]
+fn scans_without_fingers_reach_the_pdf() {
+    let image = png(page_with_thumbs([190.0, 138.0, 105.0], [1.0; 3]).into());
+    for without_fingers in [false, true] {
+        let (result, output) = run_tool("thumbs", &[&image], |fds, out| {
+            let page = ScanPage {
+                photo_fd: fds[0],
+                corners: corners(WHOLE_PHOTO),
+                rotation: 0,
+            };
+            scan_to_pdf(
+                vec![page],
+                ScanLook::Color,
+                without_fingers,
+                out,
+                Recorder::new(None),
+            )
+        });
+        result.unwrap();
+        let document = open("thumbs-check.pdf", &output.bytes(), None).unwrap();
+        let page = document.render_page(0, 600).unwrap();
+        let [_, _, blue] = color_at(&page, 0.02, 700.0 / 1600.0);
+        assert_eq!(blue > 245, without_fingers);
     }
 }
 
@@ -1147,7 +1370,11 @@ fn scan_looks_remove_shadows() {
         image::Rgb(paper.map(|level: f32| (level * light * ink) as u8))
     });
     let photo = open_photo("shadow.png", image);
-    let render = |look| photo.render(corners(WHOLE_PHOTO), 0, look, 1600).unwrap();
+    let render = |look| {
+        photo
+            .render(corners(WHOLE_PHOTO), 0, look, false, 1600)
+            .unwrap()
+    };
     for look in [ScanLook::Color, ScanLook::Gray, ScanLook::BlackWhite] {
         let page = render(look);
         for x in [0.1, 0.9] {
@@ -1192,7 +1419,7 @@ fn scans_become_one_page_each() {
                     corners: corners(WHOLE_PHOTO),
                     rotation,
                 });
-            scan_to_pdf(pages.collect(), look, out, recorder)
+            scan_to_pdf(pages.collect(), look, false, out, recorder)
         });
         result.unwrap();
         let document = open("scan-check.pdf", &output.bytes(), None).unwrap();
@@ -1237,7 +1464,13 @@ fn black_and_white_scans_show_what_the_preview_shows() {
             corners: corners(WHOLE_PHOTO),
             rotation: 0,
         };
-        scan_to_pdf(vec![page], ScanLook::BlackWhite, out, Recorder::new(None))
+        scan_to_pdf(
+            vec![page],
+            ScanLook::BlackWhite,
+            false,
+            out,
+            Recorder::new(None),
+        )
     });
     result.unwrap();
     let document = open("bw-check.pdf", &output.bytes(), None).unwrap();
@@ -1270,12 +1503,12 @@ fn scan_rejects_bad_corners_and_files() {
                 corners,
                 rotation,
             };
-            scan_to_pdf(vec![page], ScanLook::Color, out, Recorder::new(None))
+            scan_to_pdf(vec![page], ScanLook::Color, false, out, Recorder::new(None))
         });
         assert!(matches!(result, Err(PdfError::InvalidInput { .. })));
     }
     let (result, _output) = run_tool("scan-none", &[], |_, out| {
-        scan_to_pdf(Vec::new(), ScanLook::Color, out, Recorder::new(None))
+        scan_to_pdf(Vec::new(), ScanLook::Color, false, out, Recorder::new(None))
     });
     assert!(matches!(result, Err(PdfError::InvalidInput { .. })));
 }
@@ -1289,7 +1522,13 @@ fn cancel_stops_a_scan() {
             corners: corners(WHOLE_PHOTO),
             rotation: 0,
         };
-        scan_to_pdf(vec![page], ScanLook::Color, out, Recorder::new(Some(0)))
+        scan_to_pdf(
+            vec![page],
+            ScanLook::Color,
+            false,
+            out,
+            Recorder::new(Some(0)),
+        )
     });
     assert!(matches!(result, Err(PdfError::Cancelled)));
 }

@@ -10,7 +10,8 @@ use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, RgbImage, imageops};
 
-use crate::detect::{self, Point, Quad};
+use crate::detect::{self, Bend, Point, Quad};
+use crate::fingers::remove_fingers;
 use crate::images::{PdfImage, flatten_on_white, image_stream, write_image_pdf};
 use crate::{PdfError, Progress, RenderedPage, file_from_fd, parallel_map_on};
 
@@ -100,16 +101,22 @@ impl ScanPhoto {
         rendered(&self.preview)
     }
 
-    /// What the scanned page will look like, at most `max_side` pixels long.
+    /// What the scanned page will look like, at most `max_side` pixels long. The options are
+    /// those of `scan_to_pdf`.
     pub fn render(
         &self,
         corners: Corners,
         rotation: i32,
         look: ScanLook,
+        without_fingers: bool,
         max_side: u32,
     ) -> Result<RenderedPage, PdfError> {
         let quad = page_quad(corners, rotation, &self.preview)?;
-        let page = straighten(&self.preview, &quad, PREVIEW_SIDE as f32, 1.0);
+        let bends = detect::bends(&self.preview, &quad);
+        let mut page = straighten(&self.preview, &quad, &bends, PREVIEW_SIDE as f32, 1.0);
+        if without_fingers {
+            remove_fingers(&mut page);
+        }
         // Clean up before shrinking, so black and white pages get smooth text.
         let page = match look {
             ScanLook::Original => page,
@@ -136,11 +143,13 @@ pub fn corners_make_a_page(corners: Corners) -> bool {
 }
 
 /// Writes a PDF with one straightened page per photo, in the order given. Pages take the shape of
-/// the paper, with the long side as tall as A4.
+/// the paper, with the long side as tall as A4. `without_fingers` paints paper over fingers that
+/// reach in from the edge of a page.
 #[uniffi::export]
 pub fn scan_to_pdf(
     pages: Vec<ScanPage>,
     look: ScanLook,
+    without_fingers: bool,
     output_fd: i32,
     progress: Arc<dyn Progress>,
 ) -> Result<(), PdfError> {
@@ -164,6 +173,7 @@ pub fn scan_to_pdf(
         |(index, (photo, page))| {
             let photo = read_photo(photo?)?.ok_or_else(|| not_a_photo(Some(index)))?;
             let quad = page_quad(page.corners, page.rotation, &photo)?;
+            let bends = detect::bends(&photo, &quad);
             let (photo, quad) = reduce_for(photo, quad);
             // Plain black and white needs about 300 dpi to look smooth, so enlarge smaller photos.
             let enlarge = if look == ScanLook::BlackWhite {
@@ -171,8 +181,11 @@ pub fn scan_to_pdf(
             } else {
                 1.0
             };
-            let straight = straighten(&photo, &quad, PAGE_SIDE, enlarge);
+            let mut straight = straighten(&photo, &quad, &bends, PAGE_SIDE, enlarge);
             drop(photo);
+            if without_fingers {
+                remove_fingers(&mut straight);
+            }
             page_image(straight, look)
         },
     )?;
@@ -327,8 +340,15 @@ fn paper_aspect(quad: &Quad, photo: &RgbImage) -> f32 {
 }
 
 /// Cuts the page out of the photo and stretches it flat: `enlarge` times as large as it is in
-/// the photo, but at most `max_side` pixels long.
-fn straighten(photo: &RgbImage, quad: &Quad, max_side: f32, enlarge: f32) -> RgbImage {
+/// the photo, but at most `max_side` pixels long. Where its sides bend, the page between them
+/// follows: fully at the side, less and less towards the opposite one.
+fn straighten(
+    photo: &RgbImage,
+    quad: &Quad,
+    bends: &[Bend; 4],
+    max_side: f32,
+    enlarge: f32,
+) -> RgbImage {
     let [p0, p1, p2, p3] = *quad;
     let aspect = paper_aspect(quad, photo);
     // As large as the better resolved sides, so no detail is lost.
@@ -352,6 +372,26 @@ fn straighten(photo: &RgbImage, quad: &Quad, max_side: f32, enlarge: f32) -> Rgb
     let (a, b, c) = (p1.x - p0.x + g * p1.x, p3.x - p0.x + h * p3.x, p0.x);
     let (d, e, f) = (p1.y - p0.y + g * p1.y, p3.y - p0.y + h * p3.y, p0.y);
 
+    let project = |u: f32, v: f32| {
+        let w = g * u + h * v + 1.0;
+        Point {
+            x: (a * u + b * v + c) / w,
+            y: (d * u + e * v + f) / w,
+        }
+    };
+    // How far a bent side lies from the straight one at `on_side`, a point on the latter.
+    let swing = |side: usize, on_side: Point| {
+        let (from, to) = (quad[side], quad[(side + 1) % 4]);
+        let offset = bends[side].at(from.distance(on_side) / from.distance(to));
+        ((from.y - to.y) * offset, (to.x - from.x) * offset)
+    };
+    let columns: Vec<_> = (0..width)
+        .map(|column| {
+            let u = (column as f32 + 0.5) / width as f32;
+            (u, swing(0, project(u, 0.0)), swing(2, project(u, 1.0)))
+        })
+        .collect();
+
     let source = photo.as_raw();
     let stride = photo.width() as usize * 3;
     let (max_x, max_y) = (photo.width() as f32 - 1.0, photo.height() as f32 - 1.0);
@@ -359,11 +399,18 @@ fn straighten(photo: &RgbImage, quad: &Quad, max_side: f32, enlarge: f32) -> Rgb
     let mut page = RgbImage::new(width, height);
     for (row, pixels) in page.chunks_exact_mut(width as usize * 3).enumerate() {
         let v = (row as f32 + 0.5) / height as f32;
-        for (column, pixel) in pixels.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let u = (column as f32 + 0.5) / width as f32;
-            let w = g * u + h * v + 1.0;
-            let x = ((a * u + b * v + c) / w - 0.5).clamp(0.0, max_x);
-            let y = ((d * u + e * v + f) / w - 0.5).clamp(0.0, max_y);
+        let (right_side, left_side) = (swing(1, project(1.0, v)), swing(3, project(0.0, v)));
+        let pixels = pixels.as_chunks_mut::<3>().0.iter_mut();
+        for (pixel, &(u, top_side, bottom_side)) in pixels.zip(&columns) {
+            let flat = project(u, v);
+            let between = |start: f32, end: f32, at: f32| start + (end - start) * at;
+            let x = flat.x
+                + between(top_side.0, bottom_side.0, v)
+                + between(left_side.0, right_side.0, u);
+            let y = flat.y
+                + between(top_side.1, bottom_side.1, v)
+                + between(left_side.1, right_side.1, u);
+            let (x, y) = ((x - 0.5).clamp(0.0, max_x), (y - 0.5).clamp(0.0, max_y));
             let (left, top) = (x as usize, y as usize);
             let (fx, fy) = (x - left as f32, y - top as f32);
             let (right, bottom) = ((left + 1).min(last_x) * 3, (top + 1).min(last_y) * stride);

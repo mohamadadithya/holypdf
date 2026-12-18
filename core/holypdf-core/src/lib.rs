@@ -13,6 +13,7 @@ uniffi::setup_scaffolding!();
 mod compress;
 mod detect;
 mod edit;
+mod fingers;
 mod images;
 mod scan;
 mod security;

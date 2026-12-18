@@ -43,7 +43,7 @@ The core is one crate. A separate FFI crate adds nothing while UniFFI proc macro
 | Render pages, extract and search text, open encrypted files, PDF to images | PDFium through `pdfium-render` | Mature renderer that Chromium uses; the crate wraps text search and password loading |
 | Merge, split, rotate, delete, reorder, compress, add and remove passwords | `lopdf` | Pure Rust, edits the object tree directly, and supports `encrypt` and `decrypt` |
 | Decode and re-encode images (compress, images to PDF, scan) | `image` | Standard Rust image crate |
-| Find, straighten and clean up scanned pages | Own code in `detect.rs` and `scan.rs` | Needs no model, no native library and no network |
+| Find, straighten and clean up scanned pages | Own code in `detect.rs`, `fingers.rs` and `scan.rs` | Needs no model, no native library and no network |
 
 PDFium does not write encrypted files, so password protection goes through `lopdf`.
 
@@ -87,9 +87,9 @@ The API is synchronous. Kotlin calls it from one background thread per document 
 | `parse_page_ranges(text, page_count)` | 4 | `"1-3, 5, 8-10"` into one page list per range, for Split |
 | `merge(input_fds, output_fd, progress)` | 4 | All pages of every input, in order. Interactive form fields are dropped |
 | `images_to_pdf(image_fds, output_fd, progress)` | 4 | One page per JPEG, PNG or WebP. Plain JPEGs are embedded as they are; EXIF orientation is applied; transparency lands on white |
-| `ScanPhoto::open(photo_fd)` | 4 | Opens a photo upright and reduced, for editing: `find_page()` returns the page's corners or nothing, `preview()` the photo, `render(corners, rotation, look, max_side)` the cleaned page |
+| `ScanPhoto::open(photo_fd)` | 4 | Opens a photo upright and reduced, for editing: `find_page()` returns the page's corners or nothing, `preview()` the photo, `render(corners, rotation, look, without_fingers, max_side)` the cleaned page |
 | `corners_make_a_page(corners)` | 4 | Whether corners the user dragged can be a page |
-| `scan_to_pdf(pages, look, output_fd, progress)` | 4 | One page per photo, cut out of the full-size photo, straightened and cleaned up, at most 300 dpi on A4 |
+| `scan_to_pdf(pages, look, without_fingers, output_fd, progress)` | 4 | One page per photo, cut out of the full-size photo, straightened and cleaned up, at most 300 dpi on A4 |
 | `Document::export_page(index, dpi, format)` | 4 | A page as JPEG or PNG, for PDF to images |
 | `encrypt(input_fd, output_fd, password)`, `decrypt(...)` | 4 | Adds a password with AES-256, or removes one |
 
@@ -112,6 +112,8 @@ pub trait Progress: Send + Sync {
 - **Image work runs on up to 4 threads.** Compress and Images to PDF decode, resize and encode images in parallel (`parallel_map`); only the calling thread reports progress and checks for cancellation, so Kotlin callbacks never arrive on a foreign thread. The cap keeps peak memory near 100 MiB for 6 MP photos.
 - **Opaque PNGs are embedded without decoding.** PDF reads PNG row filters through `/Predictor 15`, so 8-bit gray or RGB PNGs without transparency are copied as they are. Others are decoded, flattened on white and deflated at the default level, not lopdf's slow level 9.
 - **Scan finds a page by its outline.** On a 360 px copy, a Hough transform collects straight edges, and the largest four-sided outline with visible sides wins. Its inside must differ from its outside, which rules out tables and ruled paper. The sides then move onto the exact edge in a 1200 px copy. If nothing qualifies, the user sets the corners.
+- **Scan flattens bent paper.** Paper held in a hand has curved sides. On a 720 px copy, each side is traced as the path that follows visible edges best, up to 12% of its length away from the straight line. The page between the sides is stretched along. A side counts as bent only when the path follows clearly more of an edge than the straight line does, so flat pages come out as before. A path that runs beside the straight line is a printed header or frame, and a side on the rim of the photo has no visible edge; both count as straight. Corners are all that is stored: previews and the PDF trace the sides again. Folds and curls inside the page stay, and so do fingers.
+- **Scan removes fingers by color and place,** without a model. On a 360 px copy of the straightened page, a finger is a patch that is a muted orange compared to the paper, reaches in from the edge, covers 0.15 to 12% of the page and at most 35% of one side, and does not run from side to side. The paper around it fills its place. A skin-colored logo or photo at the edge looks the same, so the option is off at first.
 - **Scan works out the paper's real proportions** from the perspective, so A4 photographed at an angle still comes out as A4. This assumes an uncropped photo.
 - **Scan evens out light** by dividing each pixel by the brightness of the paper around it. Black and white pages are stored with 1 bit per pixel, a tenth to a quarter the size of color ones.
 - **Scan uses the phone's camera app** (`ACTION_IMAGE_CAPTURE`), so HolyPDF declares no camera permission. Android often ends the app while the camera is open, so photo paths and edits are kept in the saved state, and the photos in `filesDir/scan/` until the screen closes.

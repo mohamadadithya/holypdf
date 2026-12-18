@@ -7,7 +7,7 @@ HolyPDF is an offline PDF app for Android. It does not collect, send or share an
 ## What HolyPDF does with your files
 
 - **It works only on this device.** The app has no internet permission, so it cannot send anything anywhere. There are no accounts, analytics, ads or crash reports.
-- **It opens only the files you choose,** through the Android file picker, and the photos you take for Scan. It has no permission to read your storage on its own.
+- **It opens only the files you choose,** through the Android file picker or by opening a PDF from another app with HolyPDF, and the photos you take for Scan. It has no permission to read your storage on its own.
 - **It does not use the camera itself.** Scan opens your phone's camera app and receives only the photo you take there. What the camera app does with it is governed by its own privacy policy.
 - **It never changes your original files.** Every tool writes a new file. You decide where to save it, or whether to share it.
 

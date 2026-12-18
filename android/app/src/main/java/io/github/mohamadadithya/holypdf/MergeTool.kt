@@ -4,12 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.ui.Modifier
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.mohamadadithya.holypdf.core.merge
@@ -51,14 +47,26 @@ class MergeViewModel(application: Application) : FileListViewModel(application) 
 
 @Composable
 fun MergeScreen(viewModel: MergeViewModel, onBack: () -> Unit, onOpenFile: (Uri) -> Unit) {
-    val idle = viewModel.task.state !is TaskState.Running
+    val task = viewModel.task
+    val idle = task.state !is TaskState.Running
     val addPdfs = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> viewModel.add(uris) }
-    ToolScaffold("Merge", onBack) {
-        FileList(viewModel.files, idle, viewModel::move, viewModel::remove)
-        OutlinedButton(onClick = { addPdfs.launch(arrayOf("application/pdf")) }, enabled = idle, modifier = Modifier.fillMaxWidth()) {
-            Text(if (viewModel.files.isEmpty()) "Choose PDFs" else "Add PDFs")
+    val pick = { addPdfs.launch(arrayOf("application/pdf")) }
+    ToolScaffold(
+        "Merge",
+        onBack,
+        bottomBar = {
+            if (viewModel.files.isNotEmpty()) {
+                TaskBar(task, "Merge ${viewModel.files.size} PDFs", canStart = viewModel.files.size >= 2, cancellable = true, onStart = viewModel::start)
+            }
+        },
+    ) {
+        if (viewModel.files.isEmpty()) {
+            EmptyPicker(R.drawable.ic_call_merge, "Choose PDFs", "Pick two or more. You can reorder them next.", onClick = pick)
+            return@ToolScaffold
         }
-        if (viewModel.files.size == 1) Text("Add at least one more PDF.")
-        TaskSection(viewModel.task, "Merge", canStart = viewModel.files.size >= 2, cancellable = true, onStart = viewModel::start, onOpenFile = onOpenFile)
+        FileList("Order", viewModel.files, idle, R.drawable.ic_picture_as_pdf, viewModel::move, viewModel::remove)
+        AddFilesButton("Add PDFs", idle, onClick = pick)
+        if (viewModel.files.size == 1) Hint("Add at least one more PDF to merge.")
+        TaskStatus(task, onOpenFile)
     }
 }

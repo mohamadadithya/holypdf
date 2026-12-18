@@ -327,7 +327,15 @@ private fun ScannedPages(viewModel: ScanViewModel, onTakePhoto: () -> Unit, onAd
     BackHandler(enabled = viewModel.hasUnsavedPages, onBack = leave)
 
     val idle = viewModel.task.state !is TaskState.Running
-    ToolScaffold("Scan", leave) {
+    ToolScaffold(
+        "Scan",
+        leave,
+        bottomBar = {
+            if (viewModel.pages.isNotEmpty()) {
+                TaskBar(viewModel.task, "Make PDF", canStart = viewModel.loading == 0, cancellable = true, onStart = viewModel::start)
+            }
+        },
+    ) {
         viewModel.pages.forEachIndexed { index, page ->
             key(page.photo) { ScannedPageRow(viewModel, page, index, idle) }
         }
@@ -342,8 +350,8 @@ private fun ScannedPages(viewModel: ScanViewModel, onTakePhoto: () -> Unit, onAd
         OutlinedButton(onClick = onAddPhotos, enabled = idle, modifier = Modifier.fillMaxWidth()) { Text("Add photos") }
         if (viewModel.pages.isEmpty()) return@ToolScaffold
 
-        Choice("Look", ScanLook.entries, viewModel.look, idle, ::describe, viewModel::choose)
-        TaskSection(viewModel.task, "Make PDF", canStart = viewModel.loading == 0, cancellable = true, onStart = viewModel::start, onOpenFile = onOpenFile)
+        Choice("Look", ScanLook.entries, viewModel.look, idle, ::label, ::detail, viewModel::choose)
+        TaskStatus(viewModel.task, onOpenFile)
     }
 
     if (confirmLeaving) {
@@ -357,11 +365,17 @@ private fun ScannedPages(viewModel: ScanViewModel, onTakePhoto: () -> Unit, onAd
     }
 }
 
-private fun describe(look: ScanLook) = when (look) {
-    ScanLook.COLOR -> "Color: white paper, no shadows"
-    ScanLook.GRAY -> "Gray: white paper, no shadows"
-    ScanLook.BLACK_WHITE -> "Black and white: for text, smallest files"
-    ScanLook.ORIGINAL -> "Original: as photographed"
+private fun label(look: ScanLook) = when (look) {
+    ScanLook.COLOR -> "Color"
+    ScanLook.GRAY -> "Gray"
+    ScanLook.BLACK_WHITE -> "Black and white"
+    ScanLook.ORIGINAL -> "Original"
+}
+
+private fun detail(look: ScanLook) = when (look) {
+    ScanLook.COLOR, ScanLook.GRAY -> "White paper, no shadows"
+    ScanLook.BLACK_WHITE -> "For text, smallest files"
+    ScanLook.ORIGINAL -> "As photographed"
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -393,10 +407,10 @@ private fun ScannedPageRow(viewModel: ScanViewModel, page: ScannedPage, index: I
                     Icon(painterResource(R.drawable.ic_rotate_right), contentDescription = "Turn page $number right")
                 }
                 IconButton(onClick = { viewModel.move(index, index - 1) }, enabled = enabled && index > 0) {
-                    Icon(painterResource(R.drawable.ic_expand_less), contentDescription = "Move page $number up")
+                    Icon(painterResource(R.drawable.ic_arrow_upward), contentDescription = "Move page $number up")
                 }
                 IconButton(onClick = { viewModel.move(index, index + 1) }, enabled = enabled && index < viewModel.pages.lastIndex) {
-                    Icon(painterResource(R.drawable.ic_expand_more), contentDescription = "Move page $number down")
+                    Icon(painterResource(R.drawable.ic_arrow_downward), contentDescription = "Move page $number down")
                 }
                 IconButton(onClick = { viewModel.remove(index) }, enabled = enabled) {
                     Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove page $number")

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="icon_background">#C62828</color>
+    <!-- Same as the light color scheme's surface in Theme.kt. -->
+    <color name="window_background">#FFF8F6</color>
 </resources>

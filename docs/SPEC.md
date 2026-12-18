@@ -13,7 +13,7 @@ HolyPDF is an offline Android app for viewing and processing PDF files. Every op
 
 | Feature | Phase | Description |
 |---|---|---|
-| Viewer | 2 | Open, scroll, zoom, jump to a page, search text, open password-protected PDFs |
+| Viewer | 2 | Open, scroll, zoom, jump to a page, search text, select and copy text, open password-protected PDFs, open PDFs from other apps ("Open with") |
 | Recent files | 2 | List of recently opened files on the home screen |
 | Compress | 3 | Three levels (low, medium, high), with the size before and after |
 | Merge | 4 | Combine several PDFs in an order the user picks |

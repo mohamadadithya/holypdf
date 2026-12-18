@@ -1,34 +1,52 @@
 package io.github.mohamadadithya.holypdf
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.util.Consumer
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+
+private const val TRANSITION_MILLIS = 250
+private const val VIEWER_ROUTE = "viewer/{uri}"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val sharedPdf = pdfToView(intent)
         setContent {
             HolyPdfTheme {
                 val navController = rememberNavController()
                 fun openViewer(uri: Uri) = navController.navigate("viewer/${Uri.encode(uri.toString())}")
-                NavHost(navController, startDestination = "home") {
+                DisposableEffect(navController) {
+                    val listener = Consumer<Intent> { newIntent -> pdfToView(newIntent)?.let(::openViewer) }
+                    addOnNewIntentListener(listener)
+                    onDispose { removeOnNewIntentListener(listener) }
+                }
+                NavHost(
+                    navController,
+                    // A PDF opened from another app starts in the viewer, so going back returns to that app.
+                    startDestination = if (sharedPdf == null) "home" else VIEWER_ROUTE,
+                    enterTransition = { fadeIn(tween(TRANSITION_MILLIS)) + slideInHorizontally(tween(TRANSITION_MILLIS)) { it / 10 } },
+                    exitTransition = { fadeOut(tween(TRANSITION_MILLIS)) },
+                    popEnterTransition = { fadeIn(tween(TRANSITION_MILLIS)) },
+                    popExitTransition = { fadeOut(tween(TRANSITION_MILLIS)) + slideOutHorizontally(tween(TRANSITION_MILLIS)) { it / 10 } },
+                ) {
                     composable("home") {
                         HomeScreen(
                             onOpenFile = ::openViewer,
@@ -37,10 +55,10 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     composable("about") { AboutScreen(onBack = { navController.popBackStack() }) }
-                    composable("viewer/{uri}") { entry ->
+                    composable(VIEWER_ROUTE, listOf(navArgument("uri") { defaultValue = sharedPdf?.toString().orEmpty() })) { entry ->
                         val uri = Uri.parse(entry.arguments?.getString("uri").orEmpty())
                         val application = LocalContext.current.applicationContext as Application
-                        ViewerScreen(viewModel { ViewerViewModel(application, uri) }, onBack = { navController.popBackStack() })
+                        ViewerScreen(viewModel { ViewerViewModel(application, uri) }, onBack = onBackPressedDispatcher::onBackPressed)
                     }
                     composable("tool/{name}") { entry ->
                         val tool = Tool.valueOf(entry.arguments?.getString("name").orEmpty())
@@ -62,16 +80,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}
 
-@Composable
-private fun HolyPdfTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val context = LocalContext.current
-    val colorScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    } else {
-        if (dark) darkColorScheme() else lightColorScheme()
-    }
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    /** The PDF another app asked HolyPDF to show, if that is why it was started. */
+    private fun pdfToView(intent: Intent): Uri? = intent.data.takeIf { intent.action == Intent.ACTION_VIEW }
 }

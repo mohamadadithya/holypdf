@@ -2,7 +2,7 @@
 
 PDF tools for Android that work fully offline. Your files never leave your phone.
 
-- **View:** zoom, search text, jump to a page, open password-protected PDFs
+- **View:** zoom, search and copy text, jump to a page, open password-protected PDFs
 - **Scan** paper with the camera or from photos: finds the page, straightens it and removes shadows
 - **Compress:** three levels, from lossless clean-up to strong image compression
 - **Merge** several PDFs into one
@@ -11,7 +11,7 @@ PDF tools for Android that work fully offline. Your files never leave your phone
 - **Images to PDF** (JPEG, PNG, WebP) and **PDF to images** (JPEG or PNG)
 - **Protect** with an AES-256 password, or **Unlock** a PDF you know the password of
 
-The app needs no permissions: you choose files with the Android file picker, photos for Scan come from your camera app, and every tool writes a new file instead of changing the original.
+The app needs no permissions: you choose files with the Android file picker or open a PDF from another app, photos for Scan come from your camera app, and every tool writes a new file instead of changing the original.
 
 ## How it is built
 

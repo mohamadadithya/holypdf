@@ -43,6 +43,7 @@ Each phase starts after the previous one meets its done criteria.
 - [x] Page rendering through the Rust core
 - [x] Scroll, zoom, jump to page, text search
 - [x] Recent files list
+- [x] Select and copy text on the page
 
 **Done when**
 - A PDF of [__] pages or [__] MB opens without crashing on the test devices.

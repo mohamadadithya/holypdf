@@ -188,7 +188,7 @@ pub struct PageSize {
     pub height: f32,
 }
 
-/// A rectangle in PDF points, with the origin at the page's bottom left.
+/// A rectangle in PDF points, with the origin at the bottom left of the page as it is shown.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct Rect {
     pub left: f32,
@@ -202,6 +202,55 @@ pub struct Rect {
 pub struct SearchHit {
     pub page: u32,
     pub rects: Vec<Rect>,
+}
+
+/// One character of a page's text. `bounds` is missing for what PDFium adds, such as line ends.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TextChar {
+    pub text: String,
+    pub bounds: Option<Rect>,
+}
+
+/// PDFium marks a hyphen that splits a word across lines with one of these characters.
+const LINE_END_HYPHENS: [char; 2] = ['\u{2}', '\u{fffe}'];
+
+/// Turns PDFium's text coordinates, which ignore the page's rotation and crop box, into positions
+/// on the page as it is shown.
+struct ShownPage {
+    bounds: PdfRect,
+    rotation: PdfPageRenderRotation,
+}
+
+impl ShownPage {
+    fn new(page: &PdfPage) -> Result<Self, PdfError> {
+        Ok(Self {
+            bounds: page.boundaries().bounding()?.bounds,
+            rotation: page.rotation()?,
+        })
+    }
+
+    fn rect(&self, rect: &PdfRect) -> Rect {
+        let width = self.bounds.width().value;
+        let height = self.bounds.height().value;
+        let left = (rect.left() - self.bounds.left()).value;
+        let right = (rect.right() - self.bounds.left()).value;
+        let bottom = (rect.bottom() - self.bounds.bottom()).value;
+        let top = (rect.top() - self.bounds.bottom()).value;
+        let (left, top, right, bottom) = match self.rotation {
+            PdfPageRenderRotation::None => (left, top, right, bottom),
+            PdfPageRenderRotation::Degrees90 => (bottom, width - left, top, width - right),
+            PdfPageRenderRotation::Degrees180 => {
+                (width - right, height - bottom, width - left, height - top)
+            }
+            PdfPageRenderRotation::Degrees270 => (height - top, right, height - bottom, left),
+        };
+        Rect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
 }
 
 /// A rendered page. `pixels` is RGBA, 4 bytes per pixel, rows packed without padding,
@@ -344,6 +393,35 @@ impl Document {
         Ok(encoded)
     }
 
+    /// Every character of page `index` in reading order, with its place on the page.
+    pub fn page_chars(&self, index: u32) -> Result<Vec<TextChar>, PdfError> {
+        let document = self.lock();
+        let page = Self::page(&document, index)?;
+        let shown = ShownPage::new(&page)?;
+        let text = page.text()?;
+        let mut chars = Vec::new();
+        for char in text.chars().iter() {
+            let Some(value) = char.unicode_char().filter(|c| !matches!(c, '\0' | '\r')) else {
+                continue;
+            };
+            let bounds = char
+                .loose_bounds()
+                .ok()
+                .filter(|bounds| bounds.width().value > 0.0 && bounds.height().value > 0.0)
+                .map(|bounds| shown.rect(&bounds));
+            let value = if LINE_END_HYPHENS.contains(&value) {
+                '-'
+            } else {
+                value
+            };
+            chars.push(TextChar {
+                text: value.to_string(),
+                bounds,
+            });
+        }
+        Ok(chars)
+    }
+
     /// Finds `query` in every page, ignoring case. Returns matches in reading order.
     // shortcut: searches the whole document in one call; add progress and cancel if large files feel slow.
     pub fn search(&self, query: String) -> Result<Vec<SearchHit>, PdfError> {
@@ -354,20 +432,13 @@ impl Document {
         let options = PdfSearchOptions::new();
         let mut hits = Vec::new();
         for (index, page) in document.pages().iter().enumerate() {
+            let shown = ShownPage::new(&page)?;
             let text = page.text()?;
             let search = text.search(&query, &options)?;
             for segments in search.iter(PdfSearchDirection::SearchForward) {
                 let rects = segments
                     .iter()
-                    .map(|segment| {
-                        let bounds = segment.bounds();
-                        Rect {
-                            left: bounds.left().value,
-                            top: bounds.top().value,
-                            right: bounds.right().value,
-                            bottom: bounds.bottom().value,
-                        }
-                    })
+                    .map(|segment| shown.rect(&segment.bounds()))
                     .collect();
                 hits.push(SearchHit {
                     page: index as u32,

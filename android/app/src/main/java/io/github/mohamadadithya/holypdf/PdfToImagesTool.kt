@@ -72,17 +72,44 @@ class PdfToImagesViewModel(application: Application) : AndroidViewModel(applicat
 
 @Composable
 fun PdfToImagesScreen(viewModel: PdfToImagesViewModel, onBack: () -> Unit, onOpenFile: (Uri) -> Unit) {
-    val idle = viewModel.task.state !is TaskState.Running
+    val task = viewModel.task
+    val idle = task.state !is TaskState.Running
     val chooseFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder ->
         folder?.let(viewModel::start)
     }
-    ToolScaffold("PDF to images", onBack) {
+    ToolScaffold(
+        "PDF to images",
+        onBack,
+        bottomBar = {
+            if (viewModel.source != null) {
+                TaskBar(task, "Choose folder and export", canStart = true, cancellable = true, onStart = { chooseFolder.launch(null) })
+            }
+        },
+    ) {
         PdfPicker(viewModel.source, idle, viewModel::choose)
         if (viewModel.source == null) return@ToolScaffold
-        Choice("Format", ExportFormat.entries, viewModel.format, idle, { if (it == ExportFormat.JPEG) "JPEG: smaller files" else "PNG: sharp text, larger files" }) {
-            viewModel.format = it
-        }
-        Choice("Resolution", listOf(72, 150, 300), viewModel.dpi, idle, { "$it DPI" }) { viewModel.dpi = it }
-        TaskSection(viewModel.task, "Choose folder and export", canStart = true, cancellable = true, onStart = { chooseFolder.launch(null) }, onOpenFile = onOpenFile)
+        Choice(
+            "Format",
+            ExportFormat.entries,
+            viewModel.format,
+            idle,
+            label = { if (it == ExportFormat.JPEG) "JPEG" else "PNG" },
+            detail = { if (it == ExportFormat.JPEG) "Smaller files, best for photos." else "Sharp text and lines, larger files." },
+        ) { viewModel.format = it }
+        Choice(
+            "Resolution",
+            listOf(72, 150, 300),
+            viewModel.dpi,
+            idle,
+            label = { "$it DPI" },
+            detail = { dpiDetails[it] },
+        ) { viewModel.dpi = it }
+        TaskStatus(task, onOpenFile)
     }
 }
+
+private val dpiDetails = mapOf(
+    72 to "For quick previews on screen.",
+    150 to "Good for sharing and most screens.",
+    300 to "For printing. Large files.",
+)

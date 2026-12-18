@@ -80,6 +80,7 @@ The API is synchronous. Kotlin calls it from one background thread per document 
 | `Document::open(fd, password)` | 2 | Opens a PDF; fails with `PasswordRequired` or `WrongPassword` when locked |
 | `page_count()`, `page_sizes()` | 2 | Page count and every page's size in points, without loading pages |
 | `render_page(index, width)` | 2 | RGBA pixels at `width`; the height follows the page's aspect ratio |
+| `page_chars(index)` | 2 | Each character of one page with its box in points, for selecting text on the page |
 | `search(query)` | 2 | Case-insensitive matches, each with its page and boxes in points |
 | `compress(input_fd, output_fd, level, progress)` | 3 | Drops unused objects and packs streams; Medium and High re-encode large RGB and gray images as JPEG. Refuses password-protected files |
 | `rearrange(input_fd, output_fd, pages)` | 4 | Pages in a new order, each turned by a multiple of 90°. Split, Pages and delete all use it; a removed page and everything only it used leave the file |

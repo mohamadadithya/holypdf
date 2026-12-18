@@ -2,6 +2,20 @@ package io.github.mohamadadithya.holypdf
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,7 +86,7 @@ fun AboutScreen(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("About") },
+                title = { Text("About", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back")
@@ -81,30 +95,58 @@ fun AboutScreen(onBack: () -> Unit) {
             )
         },
     ) { padding ->
-        LazyColumn(contentPadding = PaddingValues(vertical = 8.dp), modifier = Modifier.padding(padding)) {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(padding),
+        ) {
             item {
-                ListItem(
-                    headlineContent = { Text("HolyPDF $version", style = MaterialTheme.typography.titleLarge) },
-                    supportingContent = {
-                        Text("Works fully offline. Your files never leave this phone, and HolyPDF collects no data.")
-                    },
-                )
-                ListItem(
-                    headlineContent = { Text("Source code") },
-                    supportingContent = { Text("Open source under the MIT License. $SOURCE_URL") },
-                    modifier = Modifier.clickable { context.startActivity(Intent(Intent.ACTION_VIEW, SOURCE_URL.toUri())) },
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                ) {
+                    Image(
+                        painterResource(R.drawable.ic_launcher_foreground),
+                        contentDescription = null,
+                        modifier = Modifier.size(88.dp).clip(MaterialTheme.shapes.large).background(colorResource(R.color.icon_background)),
+                    )
+                    Text("HolyPDF", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                    Text("Version $version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                    ListItem(
+                        leadingContent = { Icon(painterResource(R.drawable.ic_lock), contentDescription = null) },
+                        headlineContent = { Text("Private by design") },
+                        supportingContent = { Text("Works fully offline. Your files never leave this phone, and HolyPDF collects no data.") },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ListItem(
+                        leadingContent = { Icon(painterResource(R.drawable.ic_open_in_new), contentDescription = null) },
+                        headlineContent = { Text("Source code") },
+                        supportingContent = { Text("Open source under the MIT License") },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable { context.startActivity(Intent(Intent.ACTION_VIEW, SOURCE_URL.toUri())) },
+                    )
+                }
+            }
+            item {
                 Text(
-                    "Open source licenses",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
+                    "Open source licenses · ${components.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp, top = 24.dp, bottom = 4.dp),
                 )
             }
             items(components) { component ->
                 ListItem(
                     headlineContent = { Text(component.name) },
                     supportingContent = { Text(component.license) },
-                    modifier = Modifier.clickable { shown = component },
+                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    modifier = Modifier.clip(MaterialTheme.shapes.medium).clickable { shown = component },
                 )
             }
         }

@@ -3,6 +3,15 @@ package io.github.mohamadadithya.holypdf
 import android.app.Application
 import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.res.painterResource
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -55,38 +64,58 @@ class PasswordViewModel(application: Application, val protect: Boolean) : Androi
 
 @Composable
 fun PasswordScreen(viewModel: PasswordViewModel, onBack: () -> Unit, onOpenFile: (Uri) -> Unit) {
-    val idle = viewModel.task.state !is TaskState.Running
-    ToolScaffold(if (viewModel.protect) "Protect" else "Unlock", onBack) {
+    val task = viewModel.task
+    val idle = task.state !is TaskState.Running
+    val title = if (viewModel.protect) "Protect" else "Unlock"
+    ToolScaffold(
+        title,
+        onBack,
+        bottomBar = {
+            if (viewModel.source != null) {
+                TaskBar(task, if (viewModel.protect) "Add password" else "Remove password", viewModel.canStart, cancellable = false, onStart = viewModel::start)
+            }
+        },
+    ) {
         PdfPicker(viewModel.source, idle, viewModel::choose)
         if (viewModel.source == null) return@ToolScaffold
-        PasswordField(if (viewModel.protect) "New password" else "Password", viewModel.password, idle) { viewModel.password = it }
-        if (viewModel.protect) {
-            val mismatch = viewModel.confirmation.isNotEmpty() && viewModel.confirmation != viewModel.password
-            PasswordField("Repeat password", viewModel.confirmation, idle, error = if (mismatch) "The passwords differ." else null) {
-                viewModel.confirmation = it
+        Section("Password") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(16.dp)) {
+                PasswordField(if (viewModel.protect) "New password" else "Password of this PDF", viewModel.password, idle) {
+                    viewModel.password = it
+                }
+                if (viewModel.protect) {
+                    val mismatch = viewModel.confirmation.isNotEmpty() && viewModel.confirmation != viewModel.password
+                    PasswordField("Repeat password", viewModel.confirmation, idle, error = if (mismatch) "The passwords differ." else null) {
+                        viewModel.confirmation = it
+                    }
+                }
             }
-            Text("Keep this password safe. Nobody, including HolyPDF, can open the PDF without it.")
         }
-        TaskSection(
-            viewModel.task,
-            if (viewModel.protect) "Protect" else "Unlock",
-            canStart = viewModel.canStart,
-            cancellable = false,
-            onStart = viewModel::start,
-            onOpenFile = onOpenFile,
-        )
+        if (viewModel.protect) {
+            Hint("Encrypted with AES-256. Keep this password safe: nobody, including HolyPDF, can open the PDF without it.")
+        }
+        TaskStatus(task, onOpenFile)
     }
 }
 
 @Composable
 private fun PasswordField(label: String, value: String, enabled: Boolean, error: String? = null, onChange: (String) -> Unit) {
+    var visible by rememberSaveable { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
         isError = error != null,
         supportingText = error?.let { { Text(it) } },
-        visualTransformation = PasswordVisualTransformation(),
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                Icon(
+                    painterResource(if (visible) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
+                    contentDescription = if (visible) "Hide password" else "Show password",
+                )
+            }
+        },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         enabled = enabled,
         singleLine = true,

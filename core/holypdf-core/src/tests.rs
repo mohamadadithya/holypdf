@@ -168,6 +168,89 @@ fn finds_text_on_the_right_pages() {
 }
 
 #[test]
+fn reads_the_text_of_one_page() {
+    let mut pdf = lopdf::Document::load_mem(&pdf_with_pages(3, None)).unwrap();
+    let pages = pdf.get_pages();
+    let lines = b"BT /F1 24 Tf 72 720 Td (An exam-) Tj 0 -30 Td (ple here) Tj ET";
+    pdf.change_page_content(pages[&2], lines.to_vec()).unwrap();
+    pdf.change_page_content(pages[&3], Vec::new()).unwrap();
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+
+    let document = open("text.pdf", &bytes, None).unwrap();
+    let page_text = |index| -> String {
+        let chars = document.page_chars(index).unwrap();
+        chars.into_iter().map(|char| char.text).collect()
+    };
+    assert_eq!(page_text(0), "Page 1 of HolyPDF");
+    let text = page_text(1);
+    assert!(text.starts_with("An exam-"), "{text:?}");
+    assert!(text.ends_with("ple here"), "{text:?}");
+    assert!(
+        !text.contains(|c: char| c.is_control() && c != '\n'),
+        "{text:?}"
+    );
+    assert_eq!(page_text(2), "");
+    assert!(matches!(
+        document.page_chars(3),
+        Err(PdfError::PageOutOfRange { index: 3 })
+    ));
+}
+
+#[test]
+fn text_positions_match_the_rendered_page() {
+    for rotation in [0, 90, 180, 270] {
+        let mut pdf = lopdf::Document::load_mem(&pdf_with_pages(1, None)).unwrap();
+        let page_id = pdf.get_pages()[&1];
+        let page = pdf.get_object_mut(page_id).unwrap().as_dict_mut().unwrap();
+        page.set("Rotate", rotation);
+        page.set(
+            "CropBox",
+            vec![50.into(), 600.into(), 450.into(), 800.into()],
+        );
+        let mut bytes = Vec::new();
+        pdf.save_to(&mut bytes).unwrap();
+
+        let name = format!("positions-{rotation}.pdf");
+        let document = open(&name, &bytes, None).unwrap();
+        let chars = document.page_chars(0).unwrap();
+        let text: String = chars.iter().map(|char| char.text.as_str()).collect();
+        assert_eq!(text, "Page 1 of HolyPDF");
+        let char_boxes: Vec<Rect> = chars.iter().filter_map(|char| char.bounds).collect();
+        let hit_boxes = document.search(text).unwrap().remove(0).rects;
+
+        let size = document.page_sizes().unwrap()[0];
+        let image = document.render_page(0, size.width as u32 * 2).unwrap();
+        let scale = image.width as f32 / size.width;
+        let (pixels, _) = image.pixels.as_chunks::<4>();
+        let ink: Vec<(f32, f32)> = (0..)
+            .zip(pixels)
+            .filter(|(_, pixel)| pixel[0] < 128)
+            .map(|(position, _): (u32, _)| {
+                let x = (position % image.width) as f32 / scale;
+                let y = size.height - (position / image.width) as f32 / scale;
+                (x, y)
+            })
+            .collect();
+        assert!(!ink.is_empty());
+        for boxes in [char_boxes, hit_boxes] {
+            let inside = |rect: &Rect, x: f32, y: f32| {
+                x >= rect.left - 1.5
+                    && x <= rect.right + 1.5
+                    && y >= rect.bottom - 1.5
+                    && y <= rect.top + 1.5
+            };
+            for &(x, y) in &ink {
+                assert!(
+                    boxes.iter().any(|rect| inside(rect, x, y)),
+                    "ink at {x}, {y} is outside the text at rotation {rotation}: {boxes:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn opens_encrypted_pdf_only_with_the_password() {
     let bytes = pdf_with_pages(2, Some(PASSWORD));
     assert!(matches!(

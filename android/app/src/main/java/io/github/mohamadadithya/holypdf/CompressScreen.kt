@@ -4,19 +4,32 @@ import android.net.Uri
 import androidx.compose.runtime.Composable
 import io.github.mohamadadithya.holypdf.core.CompressLevel
 
-private val levelLabels = mapOf(
-    CompressLevel.LOW to "Low: best quality, removes unused data only",
-    CompressLevel.MEDIUM to "Medium: balanced, shrinks large images",
-    CompressLevel.HIGH to "High: smallest file, images lose more detail",
+private val levelTitles = mapOf(
+    CompressLevel.LOW to "Low",
+    CompressLevel.MEDIUM to "Medium (recommended)",
+    CompressLevel.HIGH to "High",
+)
+
+private val levelDetails = mapOf(
+    CompressLevel.LOW to "Best quality. Removes unused data only.",
+    CompressLevel.MEDIUM to "Balanced. Shrinks large images.",
+    CompressLevel.HIGH to "Smallest file. Images lose more detail.",
 )
 
 @Composable
 fun CompressScreen(viewModel: CompressViewModel, onBack: () -> Unit, onOpenFile: (Uri) -> Unit) {
-    val idle = viewModel.task.state !is TaskState.Running
-    ToolScaffold("Compress", onBack) {
+    val task = viewModel.task
+    val idle = task.state !is TaskState.Running
+    ToolScaffold(
+        "Compress",
+        onBack,
+        bottomBar = {
+            if (viewModel.source != null) TaskBar(task, "Compress", canStart = true, cancellable = true, onStart = viewModel::start)
+        },
+    ) {
         PdfPicker(viewModel.source, idle, viewModel::choose)
         if (viewModel.source == null) return@ToolScaffold
-        Choice("Level", CompressLevel.entries, viewModel.level, idle, levelLabels::getValue) { viewModel.level = it }
-        TaskSection(viewModel.task, "Compress", canStart = true, cancellable = true, onStart = viewModel::start, onOpenFile = onOpenFile)
+        Choice("Level", CompressLevel.entries, viewModel.level, idle, levelTitles::getValue, levelDetails::get) { viewModel.level = it }
+        TaskStatus(task, onOpenFile)
     }
 }

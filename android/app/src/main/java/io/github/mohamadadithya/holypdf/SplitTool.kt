@@ -9,10 +9,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -77,37 +80,64 @@ class SplitViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() = task.cancel()
 }
 
+/** What the typed ranges will make: a summary of the files, or why they cannot be read. */
+private fun rangesPreview(text: String, pageCount: Int): Result<String> = runCatching {
+    val groups = parsePageRanges(text, pageCount.toUInt())
+    val labels = groups.joinToString(" · ") { pages ->
+        val first = pages.first() + 1u
+        val last = pages.last() + 1u
+        if (first == last) "$first" else "$first–$last"
+    }
+    if (groups.size == 1) "Makes 1 PDF: pages $labels" else "Makes ${groups.size} PDFs: $labels"
+}
+
 @Composable
 fun SplitScreen(viewModel: SplitViewModel, onBack: () -> Unit, onOpenFile: (Uri) -> Unit) {
-    val idle = viewModel.task.state !is TaskState.Running
+    val task = viewModel.task
+    val idle = task.state !is TaskState.Running
+    val pageCount = viewModel.pageCount
+    val preview = remember(viewModel.ranges, pageCount) { pageCount?.let { rangesPreview(viewModel.ranges, it) } }
     val chooseFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder ->
         folder?.let(viewModel::start)
     }
-    ToolScaffold("Split", onBack) {
+    ToolScaffold(
+        "Split",
+        onBack,
+        bottomBar = {
+            if (pageCount != null) {
+                TaskBar(task, "Choose folder and split", canStart = preview?.isSuccess == true, cancellable = true, onStart = { chooseFolder.launch(null) })
+            }
+        },
+    ) {
         PdfPicker(viewModel.source, idle, viewModel::choose)
-        val pageCount = viewModel.pageCount
         if (viewModel.source == null) return@ToolScaffold
         if (pageCount == null) {
-            Text("Reading the PDF… A password-protected PDF must be unlocked first.")
+            Hint("Reading the PDF… A password-protected PDF must be unlocked first.")
             return@ToolScaffold
         }
-        OutlinedTextField(
-            value = viewModel.ranges,
-            onValueChange = { viewModel.ranges = it },
-            label = { Text("Pages, e.g. 1-3, 5, 8-$pageCount") },
-            supportingText = { Text("Each range becomes its own PDF. This PDF has $pageCount pages.") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-            enabled = idle,
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        TaskSection(
-            viewModel.task,
-            "Choose folder and split",
-            canStart = viewModel.ranges.isNotBlank(),
-            cancellable = true,
-            onStart = { chooseFolder.launch(null) },
-            onOpenFile = onOpenFile,
-        )
+        Section("Pages to keep") {
+            val error = preview?.exceptionOrNull()?.takeIf { viewModel.ranges.isNotBlank() }
+            OutlinedTextField(
+                value = viewModel.ranges,
+                onValueChange = { viewModel.ranges = it },
+                label = { Text("Page ranges") },
+                placeholder = { Text("1-3, 5, 8-$pageCount") },
+                supportingText = {
+                    val message = when {
+                        error is PdfException.InvalidInput -> error.reason.replaceFirstChar(Char::uppercase)
+                        error != null -> "These ranges cannot be read."
+                        viewModel.ranges.isBlank() -> "Each range becomes its own PDF. This one has $pageCount pages."
+                        else -> preview?.getOrNull().orEmpty()
+                    }
+                    Text(message)
+                },
+                isError = error != null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                enabled = idle,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+            )
+        }
+        TaskStatus(task, onOpenFile)
     }
 }

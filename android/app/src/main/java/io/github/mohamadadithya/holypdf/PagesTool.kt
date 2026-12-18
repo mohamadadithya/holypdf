@@ -3,6 +3,19 @@ package io.github.mohamadadithya.holypdf
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,8 +23,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,7 +31,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -160,36 +169,80 @@ class PagesViewModel(application: Application) : AndroidViewModel(application) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PagesScreen(viewModel: PagesViewModel, onBack: () -> Unit, onOpenFile: (Uri) -> Unit) {
-    val idle = viewModel.task.state !is TaskState.Running
-    ToolScaffold("Pages", onBack, scrollable = false) {
+    val task = viewModel.task
+    val idle = task.state !is TaskState.Running
+    val loaded = viewModel.pages.isNotEmpty()
+    ToolScaffold(
+        "Pages",
+        onBack,
+        scrollable = false,
+        actions = {
+            if (loaded) TextButton(onClick = viewModel::resetEdits, enabled = idle) { Text("Reset") }
+        },
+        bottomBar = {
+            if (loaded) {
+                Column {
+                    if (task.state !is TaskState.Done) EditBar(viewModel, idle)
+                    TaskBar(task, "Save as new PDF", canStart = true, cancellable = false, onStart = viewModel::start)
+                }
+            }
+        },
+    ) {
         PdfPicker(viewModel.source, idle, viewModel::choose)
         viewModel.openError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (viewModel.pages.isEmpty()) return@ToolScaffold
-
-        Text(if (viewModel.selected.isEmpty()) "Tap pages to select them." else "${viewModel.selected.size} selected")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val anySelected = idle && viewModel.selected.isNotEmpty()
-            OutlinedButton(onClick = { viewModel.rotate(-90) }, enabled = anySelected) { Text("Rotate left") }
-            OutlinedButton(onClick = { viewModel.rotate(90) }, enabled = anySelected) { Text("Rotate right") }
-            OutlinedButton(onClick = viewModel::delete, enabled = idle && viewModel.canDelete) { Text("Delete") }
-            OutlinedButton(onClick = { viewModel.move(-1) }, enabled = idle && viewModel.canMove(-1)) { Text("Move earlier") }
-            OutlinedButton(onClick = { viewModel.move(1) }, enabled = idle && viewModel.canMove(1)) { Text("Move later") }
-            OutlinedButton(onClick = viewModel::resetEdits, enabled = idle) { Text("Reset") }
-        }
+        if (!loaded) return@ToolScaffold
+        TaskStatus(task, onOpenFile)
+        Hint(
+            if (viewModel.selected.isEmpty()) {
+                "Tap pages to select them, then rotate, delete or move them."
+            } else {
+                "${viewModel.selected.size} of ${viewModel.pages.size} pages selected"
+            },
+        )
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 104.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
             modifier = Modifier.weight(1f),
         ) {
             itemsIndexed(viewModel.pages, key = { _, page -> page.index }) { position, page ->
                 PageThumbnail(viewModel, page, position, selected = page.index in viewModel.selected, enabled = idle)
             }
         }
-        TaskSection(viewModel.task, "Save as new PDF", canStart = true, cancellable = false, onStart = viewModel::start, onOpenFile = onOpenFile)
+    }
+}
+
+/** Rotate, delete and move the selected pages. */
+@Composable
+private fun EditBar(viewModel: PagesViewModel, idle: Boolean) {
+    val anySelected = idle && viewModel.selected.isNotEmpty()
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+            EditAction(R.drawable.ic_rotate_left, "Left", anySelected) { viewModel.rotate(-90) }
+            EditAction(R.drawable.ic_rotate_right, "Right", anySelected) { viewModel.rotate(90) }
+            EditAction(R.drawable.ic_delete, "Delete", idle && viewModel.canDelete, onClick = viewModel::delete)
+            EditAction(R.drawable.ic_arrow_upward, "Earlier", idle && viewModel.canMove(-1)) { viewModel.move(-1) }
+            EditAction(R.drawable.ic_arrow_downward, "Later", idle && viewModel.canMove(1)) { viewModel.move(1) }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.EditAction(@DrawableRes icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .weight(1f)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = color)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color)
     }
 }
 
@@ -197,25 +250,39 @@ fun PagesScreen(viewModel: PagesViewModel, onBack: () -> Unit, onOpenFile: (Uri)
 private fun PageThumbnail(viewModel: PagesViewModel, page: PageItem, position: Int, selected: Boolean, enabled: Boolean) {
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(page.index) { bitmap = viewModel.thumbnail(page.index) }
-    val border = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    val colors = MaterialTheme.colorScheme
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
-            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
-                .border(if (selected) 3.dp else 1.dp, border, MaterialTheme.shapes.small)
-                .clickable(enabled = enabled) { viewModel.toggle(page.index) }
-                .padding(6.dp),
+                .aspectRatio(0.8f)
+                .clip(MaterialTheme.shapes.medium)
+                .background(colors.surfaceContainerHigh)
+                .border(if (selected) 3.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant, MaterialTheme.shapes.medium)
+                .selectable(selected = selected, enabled = enabled, role = Role.Checkbox) { viewModel.toggle(page.index) }
+                .padding(10.dp),
         ) {
             bitmap?.let {
                 Image(
                     it.asImageBitmap(),
                     contentDescription = "Page ${page.index + 1}, turned ${page.rotation} degrees",
-                    modifier = Modifier.fillMaxSize().rotate(page.rotation.toFloat()).background(Color.White),
+                    modifier = Modifier.fillMaxSize().rotate(page.rotation.toFloat()),
                 )
             }
+            if (selected) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.align(Alignment.TopEnd).size(24.dp).clip(CircleShape).background(colors.primary),
+                ) {
+                    Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
+                }
+            }
         }
-        Text("${position + 1} (page ${page.index + 1})", style = MaterialTheme.typography.bodySmall)
+        val moved = position != page.index
+        Text(
+            if (moved) "${position + 1} · was ${page.index + 1}" else "${position + 1}",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (moved) colors.primary else colors.onSurfaceVariant,
+        )
     }
 }

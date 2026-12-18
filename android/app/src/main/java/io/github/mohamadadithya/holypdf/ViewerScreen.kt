@@ -1,17 +1,22 @@
 package io.github.mohamadadithya.holypdf
 
+import android.content.ClipData
 import android.graphics.Bitmap
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +42,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -45,29 +51,51 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect as ScreenRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.mohamadadithya.holypdf.core.PageSize
+import io.github.mohamadadithya.holypdf.core.Rect
 import io.github.mohamadadithya.holypdf.core.SearchHit
+import io.github.mohamadadithya.holypdf.core.TextChar
 import kotlinx.coroutines.launch
 
 private const val MAX_ZOOM = 4f
 private const val MAX_RENDER_WIDTH = 4096
+private val HANDLE_RADIUS = 10.dp
+private val TOUCH_REACH = 24.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +104,7 @@ fun ViewerScreen(viewModel: ViewerViewModel, onBack: () -> Unit) {
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var hitIndex by remember { mutableIntStateOf(0) }
+    var selection by remember { mutableStateOf<TextSelection?>(null) }
     val hits = viewModel.searchHits
     val scope = rememberCoroutineScope()
 
@@ -90,6 +119,8 @@ fun ViewerScreen(viewModel: ViewerViewModel, onBack: () -> Unit) {
         hitIndex = 0
         if (!hits.isNullOrEmpty()) listState.animateScrollToItem(hits[0].page.toInt())
     }
+
+    BackHandler(enabled = selection != null) { selection = null }
 
     Scaffold(
         topBar = {
@@ -114,7 +145,7 @@ fun ViewerScreen(viewModel: ViewerViewModel, onBack: () -> Unit) {
                             ),
                         )
                     } else {
-                        Text(viewModel.name, maxLines = 1)
+                        Text(viewModel.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 actions = {
@@ -151,7 +182,7 @@ fun ViewerScreen(viewModel: ViewerViewModel, onBack: () -> Unit) {
                 ViewerState.Loading -> CircularProgressIndicator()
                 is ViewerState.Failed -> Text(state.message, modifier = Modifier.padding(24.dp))
                 is ViewerState.NeedsPassword -> PasswordDialog(state.wrongPassword, onSubmit = viewModel::open, onCancel = onBack)
-                is ViewerState.Ready -> Pages(viewModel, state.pageSizes, listState, hits, hits?.getOrNull(hitIndex))
+                is ViewerState.Ready -> Pages(viewModel, state.pageSizes, listState, hits, hits?.getOrNull(hitIndex), selection, onSelect = { selection = it })
             }
         }
     }
@@ -164,11 +195,20 @@ private fun Pages(
     listState: LazyListState,
     hits: List<SearchHit>?,
     currentHit: SearchHit?,
+    selection: TextSelection?,
+    onSelect: (TextSelection?) -> Unit,
 ) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
+    var touching by remember { mutableStateOf(false) }
     var showGoToPage by remember { mutableStateOf(false) }
-    val currentPage by remember { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
+    val currentPage by remember {
+        derivedStateOf {
+            // Pages shorter than the screen never let the last one reach the top, so the end of the list counts as the last page.
+            val atEnd = listState.canScrollBackward && !listState.canScrollForward
+            if (atEnd) pageSizes.size else listState.firstVisibleItemIndex + 1
+        }
+    }
     val scope = rememberCoroutineScope()
 
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -181,9 +221,12 @@ private fun Pages(
         }
         val renderWidth = (widthPx * renderScale).coerceAtMost(MAX_RENDER_WIDTH)
 
+        // Zooming grows the list from its top edge and pushes its lower part off screen; this much extra scroll brings it back.
+        val hiddenHeight = maxHeight * (1f - 1f / zoom)
+
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + hiddenHeight),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxSize()
@@ -191,6 +234,7 @@ private fun Pages(
                     // Two fingers zoom; one finger pans sideways when zoomed. Vertical drags stay with the list.
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        touching = true
                         do {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
@@ -203,6 +247,7 @@ private fun Pages(
                             val maxPan = (zoom - 1f) * widthPx / 2f
                             panX = panX.coerceIn(-maxPan, maxPan)
                         } while (event.changes.any { it.pressed })
+                        touching = false
                     }
                 }
                 .graphicsLayer {
@@ -220,6 +265,10 @@ private fun Pages(
                     renderWidth = renderWidth,
                     hits = hits?.filter { it.page.toInt() == index }.orEmpty(),
                     currentHit = currentHit?.takeIf { it.page.toInt() == index },
+                    zoom = { zoom },
+                    selection = selection?.takeIf { it.page == index },
+                    moving = touching || listState.isScrollInProgress,
+                    onSelect = onSelect,
                 )
             }
         }
@@ -258,20 +307,55 @@ private fun Page(
     renderWidth: Int,
     hits: List<SearchHit>,
     currentHit: SearchHit?,
+    zoom: () -> Float,
+    selection: TextSelection?,
+    moving: Boolean,
+    onSelect: (TextSelection?) -> Unit,
 ) {
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var chars by remember { mutableStateOf<List<TextChar>>(emptyList()) }
+    val currentSelection by rememberUpdatedState(selection)
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val pageText = remember(chars) { chars.joinToString("") { it.text }.trim() }
+    val copyText = rememberCopyText()
+    val haptics = LocalHapticFeedback.current
     LaunchedEffect(index, renderWidth) {
         // The previous bitmap stays on screen until the sharper one is ready.
         viewModel.render(index, renderWidth)?.let { bitmap = it }
     }
+    LaunchedEffect(index) { chars = viewModel.pageChars(index) }
     val highlight = MaterialTheme.colorScheme.tertiary
     Box(
         Modifier
             .fillMaxWidth()
             .aspectRatio(size.width / size.height)
-            .background(Color.White),
+            .background(Color.White)
+            .onPlaced { coordinates = it }
+            .semantics {
+                // The page is an image and selecting takes gestures, so screen readers get its text and a copy action here.
+                contentDescription = "Page ${index + 1}\n$pageText".trim()
+                if (pageText.isNotEmpty()) {
+                    customActions = listOf(
+                        CustomAccessibilityAction("Copy page text") {
+                            copyText(pageText)
+                            true
+                        },
+                    )
+                }
+            }
+            .pointerInput(chars) {
+                detectTextSelection(
+                    page = index,
+                    pageSize = size,
+                    chars = chars,
+                    zoom = zoom,
+                    selection = { currentSelection },
+                    onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                    onSelect = onSelect,
+                )
+            },
     ) {
-        bitmap?.let { Image(it.asImageBitmap(), contentDescription = "Page ${index + 1}", modifier = Modifier.fillMaxSize()) }
+        bitmap?.let { Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize()) }
         if (hits.isNotEmpty()) {
             Canvas(Modifier.fillMaxSize()) {
                 val scale = this.size.width / size.width
@@ -288,6 +372,144 @@ private fun Page(
                 }
             }
         }
+        if (selection != null) {
+            Canvas(Modifier.fillMaxSize()) {
+                val scale = this.size.width / size.width
+                for (box in selection.lineBoxes()) {
+                    drawRect(
+                        color = BrandRed.copy(alpha = 0.3f),
+                        topLeft = Offset(box.left * scale, (size.height - box.top) * scale),
+                        size = Size((box.right - box.left) * scale, (box.top - box.bottom) * scale),
+                    )
+                }
+                // Handles keep their size on screen while the page is zoomed.
+                val radius = HANDLE_RADIUS.toPx() / zoom()
+                for (handle in selection.handles(size, scale, radius)) {
+                    drawCircle(BrandRed, radius, handle.center)
+                }
+            }
+        }
+    }
+    val placed = coordinates
+    // The toolbar stays out of the way until the finger is up and the list is still.
+    if (selection != null && placed != null && !moving) {
+        SelectionToolbar(selection, size, placed, zoom, copyText, onSelect)
+    }
+}
+
+@Composable
+private fun rememberCopyText(): (String) -> Unit {
+    val clipboard = LocalClipboard.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    return { text ->
+        scope.launch {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("PDF text", text)))
+            // Newer versions of Android confirm a copy themselves.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+}
+
+/** Android's floating text toolbar, next to the part of the selection that is on screen. */
+@Composable
+private fun SelectionToolbar(
+    selection: TextSelection,
+    pageSize: PageSize,
+    page: LayoutCoordinates,
+    zoom: () -> Float,
+    onCopy: (String) -> Unit,
+    onSelect: (TextSelection?) -> Unit,
+) {
+    val toolbar = LocalTextToolbar.current
+    val handleHeight = with(LocalDensity.current) { HANDLE_RADIUS.toPx() * 2 }
+
+    DisposableEffect(selection, page) {
+        val scale = page.size.width / pageSize.width
+        val boxes = selection.lineBoxes()
+        val topLeft = Offset(boxes.minOf { it.left } * scale, (pageSize.height - boxes.maxOf { it.top }) * scale)
+        val bottomRight = Offset(
+            boxes.maxOf { it.right } * scale,
+            (pageSize.height - boxes.minOf { it.bottom }) * scale + handleHeight / zoom(),
+        )
+        val onScreen = ScreenRect(page.localToRoot(topLeft), page.localToRoot(bottomRight)).intersect(page.boundsInRoot())
+        if (!onScreen.isEmpty) {
+            val wholePage = selection.chars.visibleRange()
+            val selectAll = { onSelect(selection.copy(range = wholePage)) }
+            toolbar.showMenu(
+                rect = onScreen,
+                onCopyRequested = {
+                    onCopy(selection.text)
+                    onSelect(null)
+                },
+                onSelectAllRequested = selectAll.takeIf { selection.range != wholePage },
+            )
+        }
+        onDispose { toolbar.hide() }
+    }
+}
+
+/** A round grip under one end of the selection. Dragging it moves that end; the character at `fixedIndex` stays selected. */
+private class SelectionHandle(val center: Offset, val charCenter: Offset, val fixedIndex: Int)
+
+private fun TextSelection.handles(pageSize: PageSize, scale: Float, radius: Float): List<SelectionHandle> {
+    fun handle(index: Int, fixedIndex: Int, edge: (Rect) -> Float): SelectionHandle? {
+        val bounds = chars[index].bounds ?: return null
+        return SelectionHandle(
+            center = Offset(edge(bounds) * scale, (pageSize.height - bounds.bottom) * scale + radius),
+            charCenter = Offset((bounds.left + bounds.right) / 2 * scale, (pageSize.height - (bounds.top + bounds.bottom) / 2) * scale),
+            fixedIndex = fixedIndex,
+        )
+    }
+    return listOfNotNull(handle(range.first, range.last) { it.left }, handle(range.last, range.first) { it.right })
+}
+
+/** Long press selects a word and dragging on extends it; the handles adjust it and a tap clears it. */
+private suspend fun PointerInputScope.detectTextSelection(
+    page: Int,
+    pageSize: PageSize,
+    chars: List<TextChar>,
+    zoom: () -> Float,
+    selection: () -> TextSelection?,
+    onLongPress: () -> Unit,
+    onSelect: (TextSelection?) -> Unit,
+) = awaitEachGesture {
+    val scale = size.width / pageSize.width
+    val reach = TOUCH_REACH.toPx() / zoom()
+    fun charAt(position: Offset, reach: Float = Float.MAX_VALUE) =
+        chars.nearestTo(position.x / scale, pageSize.height - position.y / scale, reach)
+
+    val down = awaitFirstDown(requireUnconsumed = false)
+    val handle = selection()?.handles(pageSize, scale, HANDLE_RADIUS.toPx() / zoom()).orEmpty()
+        .minByOrNull { (it.center - down.position).getDistance() }
+        ?.takeIf { (it.center - down.position).getDistance() <= reach }
+    if (handle != null) {
+        down.consume()
+        // The finger holds the handle below the text, so aim at the character above it.
+        val aim = handle.charCenter - down.position
+        drag(down.id) { change ->
+            change.consume()
+            val index = charAt(change.position + aim) ?: return@drag
+            onSelect(TextSelection(page, chars, minOf(index, handle.fixedIndex)..maxOf(index, handle.fixedIndex)))
+        }
+        return@awaitEachGesture
+    }
+
+    val longPress = awaitLongPressOrCancellation(down.id)
+    if (longPress == null) {
+        val tapped = currentEvent.changes.all { !it.pressed && !it.isConsumed }
+        if (tapped) onSelect(null)
+        return@awaitEachGesture
+    }
+    val word = charAt(longPress.position, reach / scale)?.let(chars::wordAt) ?: return@awaitEachGesture
+    onLongPress()
+    onSelect(TextSelection(page, chars, word))
+    drag(longPress.id) { change ->
+        change.consume()
+        val index = charAt(change.position) ?: return@drag
+        onSelect(TextSelection(page, chars, minOf(index, word.first)..maxOf(index, word.last)))
     }
 }
 

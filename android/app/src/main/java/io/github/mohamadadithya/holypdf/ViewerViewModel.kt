@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.LruCache
 import androidx.compose.runtime.getValue
@@ -15,10 +16,12 @@ import io.github.mohamadadithya.holypdf.core.Document
 import io.github.mohamadadithya.holypdf.core.PageSize
 import io.github.mohamadadithya.holypdf.core.PdfException
 import io.github.mohamadadithya.holypdf.core.SearchHit
+import io.github.mohamadadithya.holypdf.core.TextChar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.FileNotFoundException
+import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 
 sealed interface ViewerState {
@@ -70,6 +73,18 @@ class ViewerViewModel(application: Application, private val uri: Uri) : AndroidV
         }
     }
 
+    /** The characters of page `index` with their places, or none when they cannot be read. */
+    suspend fun pageChars(index: Int): List<TextChar> {
+        val document = document ?: return emptyList()
+        return withContext(pdfDispatcher) {
+            try {
+                document.pageChars(index.toUInt())
+            } catch (error: PdfException) {
+                emptyList()
+            }
+        }
+    }
+
     fun search(query: String) {
         val document = document ?: return
         viewModelScope.launch {
@@ -88,10 +103,11 @@ class ViewerViewModel(application: Application, private val uri: Uri) : AndroidV
 
     private fun load(password: String?): ViewerState {
         val descriptor = try {
-            context.contentResolver.openFileDescriptor(uri, "r")
-        } catch (error: FileNotFoundException) {
+            context.contentResolver.openFileDescriptor(uri, "r")?.let(::seekable)
+        } catch (error: IOException) {
             null
-        } catch (error: SecurityException) {
+        } catch (error: RuntimeException) {
+            // Besides SecurityException, another app's provider can pass on its own failures.
             null
         }
         if (descriptor == null) {
@@ -112,6 +128,21 @@ class ViewerViewModel(application: Application, private val uri: Uri) : AndroidV
         }
     }
 
+    /** Some apps send a file as a pipe, which PDFium cannot seek in, so that is copied to a file first. */
+    private fun seekable(descriptor: ParcelFileDescriptor): ParcelFileDescriptor {
+        if (descriptor.statSize >= 0) return descriptor
+        val copy = File.createTempFile("viewer", ".pdf", context.cacheDir)
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
+                copy.outputStream().use { input.copyTo(it) }
+            }
+            return ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)
+        } finally {
+            // The open descriptor keeps the content readable until the document is closed.
+            copy.delete()
+        }
+    }
+
     private fun rememberFile() {
         try {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -127,7 +158,7 @@ class ViewerViewModel(application: Application, private val uri: Uri) : AndroidV
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
-        } catch (error: SecurityException) {
+        } catch (error: RuntimeException) {
             null
         }
         return name ?: uri.lastPathSegment ?: "PDF"

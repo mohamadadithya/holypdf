@@ -4,11 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import io.github.mohamadadithya.holypdf.core.imagesToPdf
 
 class ImagesToPdfViewModel(application: Application) : FileListViewModel(application) {
@@ -24,17 +20,25 @@ class ImagesToPdfViewModel(application: Application) : FileListViewModel(applica
 
 @Composable
 fun ImagesToPdfScreen(viewModel: ImagesToPdfViewModel, onBack: () -> Unit, onOpenFile: (Uri) -> Unit) {
-    val idle = viewModel.task.state !is TaskState.Running
+    val task = viewModel.task
+    val idle = task.state !is TaskState.Running
     val addImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> viewModel.add(uris) }
-    ToolScaffold("Images to PDF", onBack) {
-        FileList(viewModel.files, idle, viewModel::move, viewModel::remove)
-        OutlinedButton(
-            onClick = { addImages.launch(arrayOf("image/jpeg", "image/png", "image/webp")) },
-            enabled = idle,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(if (viewModel.files.isEmpty()) "Choose images" else "Add images")
+    val pick = { addImages.launch(arrayOf("image/jpeg", "image/png", "image/webp")) }
+    ToolScaffold(
+        "Images to PDF",
+        onBack,
+        bottomBar = {
+            if (viewModel.files.isNotEmpty()) {
+                TaskBar(task, "Make PDF", canStart = true, cancellable = true, onStart = viewModel::start)
+            }
+        },
+    ) {
+        if (viewModel.files.isEmpty()) {
+            EmptyPicker(R.drawable.ic_image, "Choose images", "JPEG, PNG or WebP. Each image becomes one page.", onClick = pick)
+            return@ToolScaffold
         }
-        TaskSection(viewModel.task, "Make PDF", canStart = viewModel.files.isNotEmpty(), cancellable = true, onStart = viewModel::start, onOpenFile = onOpenFile)
+        FileList("Pages", viewModel.files, idle, R.drawable.ic_image, viewModel::move, viewModel::remove)
+        AddFilesButton("Add images", idle, onClick = pick)
+        TaskStatus(task, onOpenFile)
     }
 }

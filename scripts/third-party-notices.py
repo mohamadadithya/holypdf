@@ -22,6 +22,7 @@ ANDROID_LIBRARIES = [
     "JSpecify",
     "Guava ListenableFuture",
     "JNA (Java Native Access), used under Apache-2.0 of its Apache-2.0 OR LGPL-2.1 choice",
+    "Material Symbols icons (Google)",
 ]
 
 

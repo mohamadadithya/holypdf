@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
                         val onBack: () -> Unit = { navController.popBackStack() }
                         val application = LocalContext.current.applicationContext as Application
                         when (tool) {
+                            Tool.Scan -> ScanScreen(viewModel(), onBack, ::openViewer)
                             Tool.Compress -> CompressScreen(viewModel(), onBack, ::openViewer)
                             Tool.Merge -> MergeScreen(viewModel(), onBack, ::openViewer)
                             Tool.Split -> SplitScreen(viewModel(), onBack, ::openViewer)

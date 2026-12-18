@@ -72,6 +72,7 @@ Each phase starts after the previous one meets its done criteria.
 - [x] Rotate, delete, and reorder pages
 - [x] Convert images to PDF and PDF to images
 - [x] Add and remove a PDF password
+- [x] Scan paper into a PDF with the camera or from photos
 
 **Done when**
 - Every tool has unit tests in the Rust core and passes manual testing on the test devices.

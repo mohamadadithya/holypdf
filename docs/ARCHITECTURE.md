@@ -12,6 +12,7 @@ flowchart TB
     subgraph Core["holypdf-core (Rust, cdylib)"]
         API[Public API] --> Render[render, text search]
         API --> Edit[merge, split, pages, compress, encrypt]
+        API --> Scan[scan: find, straighten, clean up]
     end
     Render --> PDFium[libpdfium.so]
     Edit --> lopdf
@@ -41,7 +42,8 @@ The core is one crate. A separate FFI crate adds nothing while UniFFI proc macro
 |---|---|---|
 | Render pages, extract and search text, open encrypted files, PDF to images | PDFium through `pdfium-render` | Mature renderer that Chromium uses; the crate wraps text search and password loading |
 | Merge, split, rotate, delete, reorder, compress, add and remove passwords | `lopdf` | Pure Rust, edits the object tree directly, and supports `encrypt` and `decrypt` |
-| Decode and re-encode images (compress, images to PDF) | `image` | Standard Rust image crate |
+| Decode and re-encode images (compress, images to PDF, scan) | `image` | Standard Rust image crate |
+| Find, straighten and clean up scanned pages | Own code in `detect.rs` and `scan.rs` | Needs no model, no native library and no network |
 
 PDFium does not write encrypted files, so password protection goes through `lopdf`.
 
@@ -64,6 +66,8 @@ HolyPDF is open source under the MIT license. Every dependency above is compatib
 **Rejected**
 - **MuPDF**: AGPL. Because HolyPDF is open source, it is allowed, but it would force HolyPDF itself to be AGPL. The PDFium and `lopdf` stack covers every roadmap feature without that constraint.
 - **`hayro`** (0.10.0, pure-Rust renderer): it would remove the native PDFium dependency. It is younger than PDFium, so test it again if PDFium causes trouble.
+- **ML Kit Document Scanner**: it needs Google Play services, which download the scanner, and it is closed source. That breaks "offline only" and leaves out phones without Google.
+- **OpenCV**: it covers everything Scan does, but it is a large native library per ABI for a few hundred lines of Rust.
 - **Android's `PdfRenderer`**: it only renders, and using it would put PDF logic in Kotlin instead of the Rust core.
 
 ## Core API
@@ -82,6 +86,9 @@ The API is synchronous. Kotlin calls it from one background thread per document 
 | `parse_page_ranges(text, page_count)` | 4 | `"1-3, 5, 8-10"` into one page list per range, for Split |
 | `merge(input_fds, output_fd, progress)` | 4 | All pages of every input, in order. Interactive form fields are dropped |
 | `images_to_pdf(image_fds, output_fd, progress)` | 4 | One page per JPEG, PNG or WebP. Plain JPEGs are embedded as they are; EXIF orientation is applied; transparency lands on white |
+| `ScanPhoto::open(photo_fd)` | 4 | Opens a photo upright and reduced, for editing: `find_page()` returns the page's corners or nothing, `preview()` the photo, `render(corners, rotation, look, max_side)` the cleaned page |
+| `corners_make_a_page(corners)` | 4 | Whether corners the user dragged can be a page |
+| `scan_to_pdf(pages, look, output_fd, progress)` | 4 | One page per photo, cut out of the full-size photo, straightened and cleaned up, at most 300 dpi on A4 |
 | `Document::export_page(index, dpi, format)` | 4 | A page as JPEG or PNG, for PDF to images |
 | `encrypt(input_fd, output_fd, password)`, `decrypt(...)` | 4 | Adds a password with AES-256, or removes one |
 
@@ -103,6 +110,11 @@ pub trait Progress: Send + Sync {
 - **Cancellation is cooperative.** Long operations call `is_cancelled()` between steps and return `PdfError::Cancelled`. Kotlin deletes the partial output.
 - **Image work runs on up to 4 threads.** Compress and Images to PDF decode, resize and encode images in parallel (`parallel_map`); only the calling thread reports progress and checks for cancellation, so Kotlin callbacks never arrive on a foreign thread. The cap keeps peak memory near 100 MiB for 6 MP photos.
 - **Opaque PNGs are embedded without decoding.** PDF reads PNG row filters through `/Predictor 15`, so 8-bit gray or RGB PNGs without transparency are copied as they are. Others are decoded, flattened on white and deflated at the default level, not lopdf's slow level 9.
+- **Scan finds a page by its outline.** On a 360 px copy, a Hough transform collects straight edges, and the largest four-sided outline with visible sides wins. Its inside must differ from its outside, which rules out tables and ruled paper. The sides then move onto the exact edge in a 1200 px copy. If nothing qualifies, the user sets the corners.
+- **Scan works out the paper's real proportions** from the perspective, so A4 photographed at an angle still comes out as A4. This assumes an uncropped photo.
+- **Scan evens out light** by dividing each pixel by the brightness of the paper around it. Black and white pages are stored with 1 bit per pixel, a tenth to a quarter the size of color ones.
+- **Scan uses the phone's camera app** (`ACTION_IMAGE_CAPTURE`), so HolyPDF declares no camera permission. Android often ends the app while the camera is open, so photo paths and edits are kept in the saved state, and the photos in `filesDir/scan/` until the screen closes.
+- **Scan decodes 2 photos at a time,** not 4: unlike Images to PDF, it always needs the full photo in memory.
 - **PDF to images overlaps rendering and encoding.** The core renders one page at a time, but encodes outside its lock; the app runs 3 export workers.
 - **`cargo run --release --example bench`** times every tool on large inputs, one tool per process so peak memory is per tool. Build it with `cargo ndk` and run it under `/data/local/tmp` for phone numbers.
 - **Release builds shrink with R8.** `proguard-rules.pro` keeps JNA and the generated bindings, which are reached by reflection. The upload key comes from `android/keystore.properties`, which is never committed; without it, the release build is signed with the debug key for testing.

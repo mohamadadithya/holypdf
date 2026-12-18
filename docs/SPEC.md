@@ -21,6 +21,7 @@ HolyPDF is an offline Android app for viewing and processing PDF files. Every op
 | Page editor | 4 | Rotate, delete, and reorder pages from a thumbnail grid |
 | Images to PDF | 4 | One page per image, in an order the user picks |
 | PDF to images | 4 | Export pages as JPEG or PNG |
+| Scan | 4 | Turn photos of paper into a PDF: find the page, straighten it, and clean it up in color, gray, or black and white |
 | Protect | 4 | Add a password |
 | Unlock | 4 | Remove a password, which requires knowing it |
 
@@ -53,11 +54,11 @@ Every tool follows the same four steps: pick input, set options, run, result. In
 |                                |
 | Tools                          |
 | +--------+--------+--------+   |
-| |Compress| Merge  | Split  |   |
+| |  Scan  |Compress| Merge  |   |
 | +--------+--------+--------+   |
-| | Pages  |Img>PDF |PDF>Img |   |
+| | Split  | Pages  |Img>PDF |   |
 | +--------+--------+--------+   |
-| |Protect | Unlock |        |   |
+| |PDF>Img |Protect | Unlock |   |
 | +--------+--------+--------+   |
 |                                |
 | Recent                         |
@@ -113,6 +114,42 @@ The menu (⋮) offers "Go to page" and "Open with tool", which sends the current
 | [ Save as... ] [ Share ] [Open]|
 +--------------------------------+
 ```
+
+### Scan
+
+```
++--------------------------------+
+| [<] Scan                       |
++--------------------------------+
+| +----+  Page 1                 |
+| |    |  [crop][turn][^][v][x]  |
+| +----+                         |
+| [     Take next photo     ]    |
+| [       Add photos        ]    |
+|                                |
+| Look                           |
+| (•) Color                      |
+| ( ) Gray                       |
+| ( ) Black and white            |
+| ( ) Original                   |
+|                                |
+| [        Make PDF         ]    |
++--------------------------------+
+
++--------------------------------+
+| [<] Adjust corners             |
++--------------------------------+
+|     o------------------o       |
+|     |                  |       |
+|     |  photo, with the |       |
+|    |   page outlined   |       |
+|    o--------------------o      |
+|                                |
+| [ Whole photo ]   [  Done  ]   |
++--------------------------------+
+```
+
+Each photo joins the list with its page already cut out. When no page stands out, the list says so and the whole photo is used until the user sets the corners. Leaving with pages that are not in a saved PDF asks first.
 
 ## Out of Scope
 

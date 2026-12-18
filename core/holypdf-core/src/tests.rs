@@ -899,3 +899,314 @@ fn leaves_icc_profiled_cmyk_images_alone() {
     result.unwrap();
     assert_eq!(only_image(&output.bytes()).content, jpeg);
 }
+
+/// Corners from (x, y) pairs, clockwise from the top left.
+fn corners(points: [(f32, f32); 4]) -> Corners {
+    let [top_left, top_right, bottom_right, bottom_left] = points.map(|(x, y)| Corner { x, y });
+    Corners {
+        top_left,
+        top_right,
+        bottom_right,
+        bottom_left,
+    }
+}
+
+const WHOLE_PHOTO: [(f32, f32); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+
+/// A 1200x1600 photo of a sheet with its corners at `sheet`, as fractions of the photo.
+/// `paper` and `desk` give the color at a pixel.
+fn photo_of_sheet(
+    sheet: [(f32, f32); 4],
+    paper: impl Fn(u32, u32) -> [u8; 3],
+    desk: impl Fn(u32, u32) -> [u8; 3],
+) -> image::RgbImage {
+    let quad = sheet.map(|(x, y)| (x * 1200.0, y * 1600.0));
+    image::RgbImage::from_fn(1200, 1600, |x, y| {
+        let inside = (0..4).all(|side| {
+            let ((ax, ay), (bx, by)) = (quad[side], quad[(side + 1) % 4]);
+            (bx - ax) * (y as f32 + 0.5 - ay) - (by - ay) * (x as f32 + 0.5 - ax) >= 0.0
+        });
+        image::Rgb(if inside { paper(x, y) } else { desk(x, y) })
+    })
+}
+
+fn open_photo(name: &str, image: image::RgbImage) -> ScanPhoto {
+    let file = TempFile::new(name, &png(image.into()));
+    ScanPhoto::open(file.fd()).unwrap()
+}
+
+/// The color at a point of a rendered page, given as fractions of its width and height.
+fn color_at(page: &RenderedPage, x: f32, y: f32) -> [u8; 3] {
+    let column = (x * page.width as f32) as usize;
+    let row = (y * page.height as f32) as usize;
+    let start = (row * page.width as usize + column) * 4;
+    page.pixels[start..start + 3].try_into().unwrap()
+}
+
+#[test]
+fn finds_the_sheet_in_a_photo() {
+    let sheet = [(0.15, 0.12), (0.83, 0.16), (0.9, 0.88), (0.1, 0.85)];
+    // Lines of "text", a bordered box inside the sheet, and a desk only a little darker than the paper.
+    let paper = |x: u32, y: u32| {
+        let text = y % 40 < 8 && x % 50 < 36 && (300..900).contains(&x);
+        let border = (600..1000).contains(&y) && (x.abs_diff(300) < 3 || x.abs_diff(900) < 3);
+        if text || border { [30; 3] } else { [235; 3] }
+    };
+    for desk in [[70, 60, 50], [215, 212, 208]] {
+        let photo = open_photo("sheet.png", photo_of_sheet(sheet, paper, |_, _| desk));
+        let found = photo.find_page().expect("the sheet stands out");
+        let found = [
+            found.top_left,
+            found.top_right,
+            found.bottom_right,
+            found.bottom_left,
+        ];
+        for (corner, (x, y)) in found.iter().zip(sheet) {
+            assert!(
+                (corner.x - x).abs() < 0.006 && (corner.y - y).abs() < 0.006,
+                "{corner:?} is not at {x}, {y} on {desk:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn finds_no_sheet_where_there_is_none() {
+    let plain = image::RgbImage::from_pixel(1200, 1600, image::Rgb([200; 3]));
+    assert_eq!(open_photo("plain.png", plain).find_page(), None);
+    // A form that fills the photo: ruled lines, with the same paper on both sides.
+    let form = image::RgbImage::from_fn(1200, 1600, |x, y| {
+        image::Rgb([if x % 300 < 4 || y % 200 < 4 { 20 } else { 250 }; 3])
+    });
+    assert_eq!(open_photo("form.png", form).find_page(), None);
+}
+
+#[test]
+fn scan_cuts_out_and_turns_the_page() {
+    let sheet = [(0.2, 0.1), (0.8, 0.2), (0.9, 0.9), (0.1, 0.8)];
+    // The sheet's halves, left and right of the line through the middles of its short sides.
+    let paper = |x: u32, _| if x < 600 { [200, 0, 0] } else { [0, 0, 200] };
+    let photo = open_photo(
+        "halves.png",
+        photo_of_sheet(sheet, paper, |_, _| [0, 255, 0]),
+    );
+    let render = |rotation| {
+        photo
+            .render(corners(sheet), rotation, ScanLook::Original, 400)
+            .unwrap()
+    };
+    let upright = render(0);
+    assert!(upright.height > upright.width && upright.height <= 400);
+    for (x, y) in [(0.02, 0.02), (0.98, 0.02), (0.98, 0.98), (0.02, 0.98)] {
+        let [r, g, b] = color_at(&upright, x, y);
+        assert!(g < 20 && (r > 180) == (x < 0.5) && (b > 180) == (x > 0.5));
+    }
+    // Turned clockwise, the left half ends up on top; turned the other way, at the bottom.
+    let clockwise = render(90);
+    assert_eq!(
+        (clockwise.width, clockwise.height),
+        (upright.height, upright.width)
+    );
+    assert!(color_at(&clockwise, 0.5, 0.1)[0] > 180);
+    assert!(color_at(&render(-90), 0.5, 0.9)[0] > 180);
+    assert!(color_at(&render(180), 0.9, 0.5)[0] > 180);
+}
+
+#[test]
+fn scan_undoes_the_camera_angle() {
+    // Photographs an A4 sheet with a camera tilted around both axes. Focal length 0.75 of the
+    // long side, like a phone's main camera.
+    for (tilt, turn) in [(0.0f32, 0.0f32), (0.5, 0.0), (0.35, 0.3), (-0.4, 0.6)] {
+        let sheet = [
+            (-105.0, -148.5),
+            (105.0, -148.5),
+            (105.0, 148.5),
+            (-105.0, 148.5),
+        ]
+        .map(|(x, y): (f32, f32)| {
+            let (x, z) = (x * turn.cos(), x * turn.sin());
+            let (y, z) = (
+                y * tilt.cos() - z * tilt.sin(),
+                y * tilt.sin() + z * tilt.cos(),
+            );
+            let depth = z + 450.0;
+            (
+                0.5 + 1200.0 * x / depth / 1200.0,
+                0.5 + 1200.0 * y / depth / 1600.0,
+            )
+        });
+        let photo = open_photo(
+            "tilted.png",
+            photo_of_sheet(sheet, |_, _| [250; 3], |_, _| [40; 3]),
+        );
+        let page = photo
+            .render(corners(sheet), 0, ScanLook::Original, 1000)
+            .unwrap();
+        let ratio = page.height as f32 / page.width as f32;
+        assert!(
+            (ratio - 297.0 / 210.0).abs() < 0.02,
+            "ratio {ratio} at tilt {tilt}, turn {turn}"
+        );
+    }
+}
+
+#[test]
+fn scan_looks_remove_shadows() {
+    // Yellowish paper whose right half lies in shadow, with a faint and a dark line across.
+    let image = image::RgbImage::from_fn(1200, 1600, |x, y| {
+        let paper = [230.0, 220.0, 190.0];
+        let light = if x < 600 { 1.0 } else { 0.5 };
+        let ink = match y {
+            400..404 => 0.8,
+            800..810 => 0.15,
+            _ => 1.0,
+        };
+        image::Rgb(paper.map(|level: f32| (level * light * ink) as u8))
+    });
+    let photo = open_photo("shadow.png", image);
+    let render = |look| photo.render(corners(WHOLE_PHOTO), 0, look, 1600).unwrap();
+    for look in [ScanLook::Color, ScanLook::Gray, ScanLook::BlackWhite] {
+        let page = render(look);
+        for x in [0.1, 0.9] {
+            assert!(
+                color_at(&page, x, 0.1).iter().all(|&level| level > 250),
+                "paper is white in {look:?} at {x}"
+            );
+            let dark = color_at(&page, x, 805.0 / 1600.0);
+            assert!(dark.iter().all(|&level| level < 40), "{dark:?} in {look:?}");
+        }
+    }
+    let page = render(ScanLook::BlackWhite);
+    assert!(page.pixels.chunks(4).all(|p| p[0] == 0 || p[0] == 255));
+    assert_eq!(
+        color_at(&page, 0.9, 402.0 / 1600.0),
+        [0; 3],
+        "faint lines survive, even in shadow"
+    );
+    assert_eq!(
+        color_at(&render(ScanLook::Original), 0.1, 0.1),
+        [230, 220, 190]
+    );
+}
+
+#[test]
+fn scans_become_one_page_each() {
+    let photo = jpeg(300, 200);
+    let rotated = with_exif_rotation(&photo);
+    for look in [
+        ScanLook::Color,
+        ScanLook::Gray,
+        ScanLook::BlackWhite,
+        ScanLook::Original,
+    ] {
+        let recorder = Recorder::new(None);
+        let (result, output) = run_tool("scan", &[&photo, &rotated, &photo], |fds, out| {
+            let pages = fds
+                .into_iter()
+                .zip([0, 0, 90])
+                .map(|(photo_fd, rotation)| ScanPage {
+                    photo_fd,
+                    corners: corners(WHOLE_PHOTO),
+                    rotation,
+                });
+            scan_to_pdf(pages.collect(), look, out, recorder)
+        });
+        result.unwrap();
+        let document = open("scan-check.pdf", &output.bytes(), None).unwrap();
+        let wide: Vec<bool> = document
+            .page_sizes()
+            .unwrap()
+            .iter()
+            .map(|size| size.width > size.height)
+            .collect();
+        assert_eq!(wide, [true, false, false], "{look:?}");
+        document.render_page(0, 200).unwrap();
+        let bits: Vec<i64> = lopdf::Document::load_mem(&output.bytes())
+            .unwrap()
+            .objects
+            .values()
+            .filter_map(|o| {
+                o.as_stream()
+                    .ok()?
+                    .dict
+                    .get(b"BitsPerComponent")
+                    .ok()?
+                    .as_i64()
+                    .ok()
+            })
+            .collect();
+        let expected = if look == ScanLook::BlackWhite { 1 } else { 8 };
+        assert_eq!(bits, [expected; 3], "{look:?}");
+    }
+}
+
+#[test]
+fn black_and_white_scans_show_what_the_preview_shows() {
+    // Ink only in the top left quarter, at a width that does not fill whole bytes.
+    let image = image::RgbImage::from_fn(501, 701, |x, y| {
+        let ink = x < 250 && y < 350 && x % 20 < 10;
+        image::Rgb([if ink { 20 } else { 240 }; 3])
+    });
+    let bytes = png(image.into());
+    let (result, output) = run_tool("bw", &[&bytes], |fds, out| {
+        let page = ScanPage {
+            photo_fd: fds[0],
+            corners: corners(WHOLE_PHOTO),
+            rotation: 0,
+        };
+        scan_to_pdf(vec![page], ScanLook::BlackWhite, out, Recorder::new(None))
+    });
+    result.unwrap();
+    let document = open("bw-check.pdf", &output.bytes(), None).unwrap();
+    let page = document.render_page(0, 501).unwrap();
+    let ink_in = |left: f32, top: f32| {
+        (0..50).any(|step| color_at(&page, left + step as f32 / 120.0, top)[0] < 60)
+    };
+    assert!(ink_in(0.02, 0.25));
+    assert!(!ink_in(0.55, 0.25) && !ink_in(0.02, 0.75) && !ink_in(0.55, 0.75));
+}
+
+#[test]
+fn scan_rejects_bad_corners_and_files() {
+    let crossed = corners([(0.1, 0.1), (0.9, 0.9), (0.9, 0.1), (0.1, 0.9)]);
+    let flat = corners([(0.1, 0.5), (0.9, 0.5), (0.9, 0.5), (0.1, 0.5)]);
+    assert!(corners_make_a_page(corners(WHOLE_PHOTO)));
+    assert!(!corners_make_a_page(crossed));
+    assert!(!corners_make_a_page(flat));
+    let whole = corners(WHOLE_PHOTO);
+    let photo = jpeg(300, 200);
+    for (bytes, corners, rotation) in [
+        (photo.as_slice(), crossed, 0),
+        (&photo, flat, 0),
+        (&photo, whole, 45),
+        (b"plain text", whole, 0),
+    ] {
+        let (result, _output) = run_tool("scan-bad", &[bytes], |fds, out| {
+            let page = ScanPage {
+                photo_fd: fds[0],
+                corners,
+                rotation,
+            };
+            scan_to_pdf(vec![page], ScanLook::Color, out, Recorder::new(None))
+        });
+        assert!(matches!(result, Err(PdfError::InvalidInput { .. })));
+    }
+    let (result, _output) = run_tool("scan-none", &[], |_, out| {
+        scan_to_pdf(Vec::new(), ScanLook::Color, out, Recorder::new(None))
+    });
+    assert!(matches!(result, Err(PdfError::InvalidInput { .. })));
+}
+
+#[test]
+fn cancel_stops_a_scan() {
+    let photo = jpeg(300, 200);
+    let (result, _output) = run_tool("scan-cancel", &[&photo], |fds, out| {
+        let page = ScanPage {
+            photo_fd: fds[0],
+            corners: corners(WHOLE_PHOTO),
+            rotation: 0,
+        };
+        scan_to_pdf(vec![page], ScanLook::Color, out, Recorder::new(Some(0)))
+    });
+    assert!(matches!(result, Err(PdfError::Cancelled)));
+}

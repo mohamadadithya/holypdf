@@ -11,12 +11,15 @@ use pdfium_render::prelude::*;
 uniffi::setup_scaffolding!();
 
 mod compress;
+mod detect;
 mod edit;
 mod images;
+mod scan;
 mod security;
 pub use compress::{CompressLevel, CompressResult, compress};
 pub use edit::{PageEdit, merge, parse_page_ranges, rearrange};
 pub use images::images_to_pdf;
+pub use scan::{Corner, Corners, ScanLook, ScanPage, ScanPhoto, corners_make_a_page, scan_to_pdf};
 pub use security::{decrypt, encrypt};
 
 /// Most images worked on at once. A full-size photo takes tens of MiB while decoded.
@@ -32,10 +35,21 @@ pub(crate) fn parallel_map<T: Send, R: Send>(
     progress: &dyn Progress,
     work: impl Fn(T) -> R + Sync,
 ) -> Result<Vec<R>, PdfError> {
+    parallel_map_on(MAX_WORKERS, items, total, progress, work)
+}
+
+/// `parallel_map` with its own thread limit, for work that needs more memory per item.
+pub(crate) fn parallel_map_on<T: Send, R: Send>(
+    max_workers: usize,
+    items: Vec<T>,
+    total: u32,
+    progress: &dyn Progress,
+    work: impl Fn(T) -> R + Sync,
+) -> Result<Vec<R>, PdfError> {
     let count = items.len();
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .clamp(1, MAX_WORKERS)
+        .clamp(1, max_workers)
         .min(count.max(1));
     let queue = Mutex::new(items.into_iter().enumerate());
     let results = Mutex::new(Vec::with_capacity(count));

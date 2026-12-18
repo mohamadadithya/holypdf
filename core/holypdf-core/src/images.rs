@@ -1,5 +1,6 @@
 //! Building a PDF from images: one page per image.
 
+use std::fs::File;
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
@@ -38,10 +39,6 @@ pub fn images_to_pdf(
         });
     }
     let total = inputs.len() as u32 + 1;
-    let mut document = Document::with_version("1.7");
-    let catalog_id =
-        document.add_object(Dictionary::from_iter([("Type", Object::from("Catalog"))]));
-    document.trailer.set("Root", catalog_id);
     let images = parallel_map(
         inputs.into_iter().enumerate().collect(),
         total,
@@ -54,6 +51,21 @@ pub fn images_to_pdf(
             })
         },
     )?;
+    write_image_pdf(images, output, total, progress.as_ref())
+}
+
+/// Writes a PDF with one page per image, as the last of `total` steps. An image that failed
+/// fails the whole PDF.
+pub(crate) fn write_image_pdf(
+    images: Vec<Result<PdfImage, PdfError>>,
+    output: File,
+    total: u32,
+    progress: &dyn Progress,
+) -> Result<(), PdfError> {
+    let mut document = Document::with_version("1.7");
+    let catalog_id =
+        document.add_object(Dictionary::from_iter([("Type", Object::from("Catalog"))]));
+    document.trailer.set("Root", catalog_id);
     let mut kids = Vec::new();
     for image in images {
         kids.push(add_page(&mut document, image?));
@@ -67,10 +79,10 @@ pub fn images_to_pdf(
 }
 
 /// An image ready to embed: its PDF stream and its size in pixels.
-struct PdfImage {
-    stream: Stream,
-    width: u32,
-    height: u32,
+pub(crate) struct PdfImage {
+    pub stream: Stream,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Embeds JPEGs as they are when nothing needs changing. Anything else is decoded:
@@ -194,7 +206,7 @@ fn png_as_is(bytes: &[u8]) -> Option<PdfImage> {
     })
 }
 
-fn flatten_on_white(image: &DynamicImage) -> image::RgbImage {
+pub(crate) fn flatten_on_white(image: &DynamicImage) -> image::RgbImage {
     let rgba = image.to_rgba8();
     image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let [r, g, b, a] = rgba.get_pixel(x, y).0;
@@ -205,7 +217,7 @@ fn flatten_on_white(image: &DynamicImage) -> image::RgbImage {
     })
 }
 
-fn image_stream(
+pub(crate) fn image_stream(
     width: u32,
     height: u32,
     color_space: &str,

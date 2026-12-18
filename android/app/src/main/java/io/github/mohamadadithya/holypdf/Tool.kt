@@ -2,6 +2,7 @@ package io.github.mohamadadithya.holypdf
 
 /** The PDF tools listed on the home screen. */
 enum class Tool(val title: String) {
+    Scan("Scan"),
     Compress("Compress"),
     Merge("Merge"),
     Split("Split"),

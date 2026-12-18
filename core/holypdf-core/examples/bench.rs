@@ -4,7 +4,7 @@
 //!   cargo run --release --example bench -- run <tool> <dir> <path to libpdfium>
 //!
 //! Tools: open, render, search, compress-low, compress-medium, compress-high, merge, reorder,
-//! split, encrypt, decrypt, images-jpeg, images-png, export, export-render.
+//! split, encrypt, decrypt, images-jpeg, images-png, export, export-render, scan-open, scan-color, scan-bw.
 use holypdf_core::*;
 use lopdf::content::{Content, Operation};
 use lopdf::{Object, Stream, dictionary};
@@ -182,6 +182,21 @@ fn run(tool: &str, dir: &Path) {
             .map(|i| read(&dir.join(format!("photo-{i:02}.jpg"))))
             .collect()
     };
+    let corner = |x, y| Corner { x, y };
+    let scans = || {
+        (0..10)
+            .map(|i| ScanPage {
+                photo_fd: read(&dir.join(format!("photo-{i:02}.jpg"))),
+                corners: Corners {
+                    top_left: corner(0.1, 0.05),
+                    top_right: corner(0.95, 0.1),
+                    bottom_right: corner(0.9, 0.95),
+                    bottom_left: corner(0.05, 0.9),
+                },
+                rotation: 0,
+            })
+            .collect()
+    };
     let started = Instant::now();
     let result = match tool {
         "open" => Document::open(read(&photos), None)
@@ -226,6 +241,11 @@ fn run(tool: &str, dir: &Path) {
             write(&out),
             progress(),
         ),
+        "scan-open" => ScanPhoto::open(read(&dir.join("photo-00.jpg"))).map(|photo| {
+            photo.find_page();
+        }),
+        "scan-color" => scan_to_pdf(scans(), ScanLook::Color, write(&out), progress()),
+        "scan-bw" => scan_to_pdf(scans(), ScanLook::BlackWhite, write(&out), progress()),
         "export" => Document::open(read(&photos), None).and_then(|document| {
             (0..10).try_for_each(|index| {
                 document

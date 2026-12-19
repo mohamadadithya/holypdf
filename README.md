@@ -61,6 +61,14 @@ keyPassword=…
 
 Without that file, the release build is signed with the debug key. Such a build can be installed for testing, but Google Play refuses it.
 
+To release a new version on GitHub, run this on `main` once CI has passed:
+
+```sh
+scripts/release.sh 0.2.0
+```
+
+It raises `versionName` and `versionCode`, builds the APK, checks that it carries the release certificate, pushes the version commit and creates a draft release with notes from the `feat`, `fix` and `perf` commits. Try the APK on a phone, edit the notes, then publish the draft. It needs the [GitHub CLI](https://cli.github.com).
+
 ## License
 
 [MIT](LICENSE). The app ships third-party libraries under their own licenses; the About screen lists them all.

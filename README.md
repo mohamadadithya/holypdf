@@ -1,9 +1,13 @@
 # HolyPDF
 
+[![CI](https://github.com/mohamadadithya/holypdf/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mohamadadithya/holypdf/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/mohamadadithya/holypdf)](https://github.com/mohamadadithya/holypdf/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/mohamadadithya/holypdf)](LICENSE)
+
 PDF tools for Android that work fully offline. Your files never leave your phone.
 
 - **View:** zoom, search and copy text, jump to a page, open password-protected PDFs
-- **Scan** paper with the camera or from photos: finds the page, straightens it and removes shadows
+- **Scan** paper with the camera or from photos: finds the page, straightens it, flattens bent paper, and removes shadows and, if you turn it on, fingers at the edges
 - **Compress:** three levels, from lossless clean-up to strong image compression
 - **Merge** several PDFs into one
 - **Split** by page ranges such as `1-3, 5, 8-10`
@@ -12,6 +16,21 @@ PDF tools for Android that work fully offline. Your files never leave your phone
 - **Protect** with an AES-256 password, or **Unlock** a PDF you know the password of
 
 The app needs no permissions: you choose files with the Android file picker or open a PDF from another app, photos for Scan come from your camera app, and every tool writes a new file instead of changing the original.
+
+## Install
+
+HolyPDF runs on Android 8.0 or later.
+
+1. On your phone, download the APK from the [latest release](https://github.com/mohamadadithya/holypdf/releases/latest).
+2. Open it. Android asks you to allow installing apps from your browser or file manager.
+
+The app cannot check for updates, because it has no internet access. To update, install a newer APK over the old one; your recent files stay.
+
+To check that an APK is genuine, run `apksigner verify --print-certs` on it. The SHA-256 digest of the certificate is:
+
+```
+00e6dcb6e843f3d1a7d5ae2b655912588f907424847269b80b041f96376415fa
+```
 
 ## How it is built
 
